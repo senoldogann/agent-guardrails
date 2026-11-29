@@ -323,7 +323,7 @@ def selection_for(map_dir: Path, head: str) -> Tuple[Selection, Optional[ImpactM
     paths = land.changed_paths(imap.files, head_files)
     classified = kinds(paths)
     changes = [change_of(p, classified[p], imap.files.get(p), head_files.get(p)) for p in paths]
-    context = Context(map_problem=None, no_tests=no_tests_patterns(imap), reads_recorded=True, locked=locked)
+    context = Context(map_problem=None, no_tests=no_tests_patterns(imap), reads_recorded=True, locked=locked, inert=land.INERT)
     return land.select(imap, changes, context), imap
 
 

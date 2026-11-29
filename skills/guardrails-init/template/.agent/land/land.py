@@ -56,12 +56,14 @@ class Context:
     no_tests: the owner's glob patterns of files that no test reads (`*` also matches `/`).
     reads_recorded: whether the adapter records files that tests open, so an unknown file is known to be unread.
     locked: every locked spec test unit, which always runs.
+    inert: glob patterns of files that cannot change any test's outcome (INERT), whatever their kind.
     """
 
     map_problem: Optional[str]
     no_tests: Tuple[str, ...]
     reads_recorded: bool
     locked: FrozenSet[str]
+    inert: Tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,8 @@ def select(imap: ImpactMap, changes: Sequence[ChangedFile], context: Context) ->
     reasons: Dict[str, Set[str]] = {unit: {"locked spec test"} for unit in context.locked}
     test_files: List[str] = []
     for change in sorted(changes, key=lambda c: c.path):
+        if matches_any(change.path, context.inert):
+            continue
         if change.kind == "owned":
             return full_suite(f"{change.path} is configuration, a manifest, a lockfile, test infrastructure or a guardrail file")
         if change.problems:
@@ -245,3 +249,132 @@ def string_mapping(value: object, name: str) -> Dict[str, str]:
     if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
         raise MapError(f"the map's {name} are not an object of strings")
     return {str(k): str(v) for k, v in value.items()}
+
+
+# Files under .github that no test can read or be configured by: issue and pull request templates, community
+# files. They are guardrail files for the owner's review, but a change to them cannot change a test's outcome.
+INERT = (
+    ".github/ISSUE_TEMPLATE/*",
+    ".github/PULL_REQUEST_TEMPLATE*",
+    ".github/pull_request_template*",
+    ".github/*.md",
+    ".github/FUNDING.yml",
+)
+
+
+@dataclass(frozen=True)
+class Attestation:
+    """What `land run` says it did on one head: the selection it ran and the map it used."""
+
+    head: str
+    tree: str
+    map_commit: str
+    full: Optional[str]
+    units: Tuple[str, ...]
+    test_files: Tuple[str, ...]
+
+
+def attestation_from_json(value: object) -> Attestation:
+    """Checks a decoded attestation; anything unexpected raises MapError naming the field."""
+    if not isinstance(value, dict):
+        raise MapError("the attestation is not a JSON object")
+    fields: Dict[str, str] = {}
+    for name in ("head", "tree", "map_commit"):
+        text = value.get(name)
+        if not isinstance(text, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", text):
+            raise MapError(f"the attestation's {name} is not a full object id")
+        fields[name] = text
+    selection = value.get("selection")
+    if not isinstance(selection, dict):
+        raise MapError("the attestation has no selection")
+    full = selection.get("full")
+    units = selection.get("units")
+    test_files = selection.get("test_files")
+    if full is not None and not isinstance(full, str):
+        raise MapError("the attestation's full reason is not a string")
+    if not isinstance(units, dict) or not all(isinstance(unit, str) for unit in units):
+        raise MapError("the attestation's units are not an object of test IDs")
+    if not isinstance(test_files, list) or not all(isinstance(path, str) for path in test_files):
+        raise MapError("the attestation's test files are not a list of paths")
+    return Attestation(
+        head=fields["head"],
+        tree=fields["tree"],
+        map_commit=fields["map_commit"],
+        full=full,
+        units=tuple(sorted(str(unit) for unit in units)),
+        test_files=tuple(sorted(str(path) for path in test_files)),
+    )
+
+
+def results_from_tsv(text: str) -> Tuple[Dict[str, str], Tuple[str, ...]]:
+    """The normalized results TSV as {test ID: status}, plus every ID that appears more than once."""
+    results: Dict[str, str] = {}
+    doubled: Set[str] = set()
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) < 2:
+            raise MapError(f"a results line has no status: {line[:200]!r}")
+        if parts[0] in results:
+            doubled.add(parts[0])
+        results[parts[0]] = parts[1]
+    return results, tuple(sorted(doubled))
+
+
+def required_units(imap: ImpactMap, expected: Selection) -> FrozenSet[str]:
+    """The test IDs whose results a run of `expected` must hold: the selected units and the map's units of each
+    selected test file, or with the full suite every unit the map knows."""
+    if expected.full is not None:
+        return frozenset(imap.units)
+    in_files = {unit for unit in imap.units if unit.split("::", 1)[0] in expected.test_files}
+    return frozenset(expected.units) | frozenset(in_files)
+
+
+def verify(
+    expected: Selection,
+    imap: ImpactMap,
+    attestation: Attestation,
+    results: Mapping[str, str],
+    doubled: Sequence[str],
+    head: str,
+    tree: str,
+    existing_test_files: FrozenSet[str],
+) -> List[str]:
+    """Why a run's attestation and results do not prove what the default branch's selection requires (empty when
+    they do). `expected` is computed by the default branch's land code; nothing from the PR decides it.
+
+    A run may select more than required, never less: a narrower selection, a missing or doubled result, or any
+    result other than passed fails. Units of test files the head no longer has are not required.
+    """
+    problems: List[str] = []
+    if attestation.head != head:
+        problems.append(f"the attestation is for {attestation.head}, not the PR's head {head}")
+    if attestation.tree != tree:
+        problems.append(f"the attestation names tree {attestation.tree}, the head's tree is {tree}")
+    if attestation.map_commit != imap.commit:
+        problems.append(
+            f"the attestation used the map of {attestation.map_commit}, not the newest map ({imap.commit}); run the checks again"
+        )
+    if expected.full is not None and attestation.full is None:
+        problems.append(f"the default branch's land requires the full suite ({expected.full}); the run selected tests")
+    if expected.full is None and attestation.full is None:
+        narrower = sorted(set(expected.units) - set(attestation.units))
+        if narrower:
+            problems.append(f"the run's selection leaves out {len(narrower)} required test(s): {', '.join(narrower[:10])}")
+        files = sorted(set(expected.test_files) - set(attestation.test_files))
+        if files:
+            problems.append(f"the run's selection leaves out changed test file(s): {', '.join(files[:10])}")
+    required = {unit for unit in required_units(imap, expected) if unit.split("::", 1)[0] in existing_test_files}
+    missing = sorted(required - set(results))
+    if missing:
+        problems.append(f"{len(missing)} required test(s) have no result: {', '.join(missing[:10])}")
+    if doubled:
+        problems.append(f"{len(doubled)} test(s) have more than one result: {', '.join(list(doubled)[:10])}")
+    failing = sorted(unit for unit, status in results.items() if status != "passed" and status != "skipped")
+    if failing:
+        problems.append(f"{len(failing)} test(s) did not pass: {', '.join(failing[:10])}")
+    skipped_required = sorted(unit for unit in required if results.get(unit) == "skipped")
+    if skipped_required:
+        problems.append(f"{len(skipped_required)} required test(s) were skipped: {', '.join(skipped_required[:10])}")
+    return problems

@@ -154,7 +154,7 @@ def selection_for(work: Path, imap: object, commit: str) -> object:
             text = blob_text(work, new)
             problems = ("is not UTF-8",) if text is None else land.python_test_problems(text)
         changes.append(land.ChangedFile(path=path, kind=kind, deleted=new is None, problems=problems))
-    context = land.Context(map_problem=None, no_tests=NO_TESTS, reads_recorded=True, locked=frozenset())
+    context = land.Context(map_problem=None, no_tests=NO_TESTS, reads_recorded=True, locked=frozenset(), inert=land.INERT)
     return land.select(imap, changes, context)
 
 

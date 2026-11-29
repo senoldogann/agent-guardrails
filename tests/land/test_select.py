@@ -53,7 +53,7 @@ locked_sets = st.frozensets(st.sampled_from(UNITS), max_size=4)
 
 
 def context(locked: FrozenSet[str], map_problem: Optional[str] = None) -> Context:
-    return Context(map_problem=map_problem, no_tests=("*.md", "docs/*"), reads_recorded=True, locked=locked)
+    return Context(map_problem=map_problem, no_tests=("*.md", "docs/*"), reads_recorded=True, locked=locked, inert=land.INERT)
 
 
 def selected(selection: Selection) -> FrozenSet[str]:
@@ -153,7 +153,7 @@ def test_unknown_files_matching_no_tests_select_nothing_only_when_reads_are_reco
 ) -> None:
     docs_only = [changed("docs/new.md", "data")]
     assert selected(land.select(imap, docs_only, context(locked))) == locked
-    blind = Context(map_problem=None, no_tests=("*.md", "docs/*"), reads_recorded=False, locked=locked)
+    blind = Context(map_problem=None, no_tests=("*.md", "docs/*"), reads_recorded=False, locked=locked, inert=land.INERT)
     assert land.select(imap, docs_only, blind).full is not None
 
 
