@@ -2,11 +2,12 @@
 # Integration test: TypeScript template (Vitest + fast-check) through the evidence pipeline.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/land-lib.sh"
 
 new_project typescript
 cd "$project"
 printf '{ "name": "lang-ts", "private": true, "type": "module" }\n' >package.json
-pnpm add -D vitest fast-check @biomejs/biome @stryker-mutator/core @stryker-mutator/vitest-runner >"$project/.setup.log" 2>&1 || {
+pnpm add -D typescript vitest fast-check @biomejs/biome @stryker-mutator/core @stryker-mutator/vitest-runner >"$project/.setup.log" 2>&1 || {
   cat "$project/.setup.log"
   exit 1
 }
@@ -296,5 +297,8 @@ EOF
 expect_failure "probe: invariant used as a value fails lint" restriction_lint
 expect_output "probe: lint names the invariant shape" "Use the kit invariant only as a statement"
 mv .split.ts.orig src/domain/split.ts
+
+write_correct
+run_land_node ts
 
 finish typescript

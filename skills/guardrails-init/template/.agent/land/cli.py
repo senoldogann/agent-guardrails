@@ -48,10 +48,11 @@ from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tupl
 import land
 from adapter import Adapter, AdapterError
 from land import ChangedFile, Context, ImpactMap, Selection
+from lang_node import ADAPTER as NODE
 from lang_python import ADAPTER as PYTHON
 
 # The language adapters (adapter.py), one per checks-<lang> workflow land supports.
-ADAPTERS: Tuple[Adapter, ...] = (PYTHON,)
+ADAPTERS: Tuple[Adapter, ...] = (PYTHON, NODE)
 
 MAP_WORKFLOW = ".github/workflows/land-map.yml"
 MAP_ARTIFACT = "land-map"
