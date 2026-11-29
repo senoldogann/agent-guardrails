@@ -44,9 +44,13 @@ if [[ -n $spec_commit ]]; then
   [[ -z $(git status --porcelain) ]] || die "could not restore HEAD after the spec gate"
 fi
 
+# With land in gate mode (LAND_MAP_DIR set by the checks workflow), the full gate runs land's selection in place of
+# the full suite and writes the attestation the default branch's land-verify judges (docs/land.md).
+gate=check
+[[ -z ${LAND_MAP_DIR:-} ]] || gate=check-land
 if [[ $spec_commit != "$head" ]]; then
-  printf '=== full gate at %s ===\n' "$head"
-  if make --no-print-directory check; then
+  printf '=== full gate (%s) at %s ===\n' "$gate" "$head"
+  if make --no-print-directory "$gate"; then
     printf '=== mutation gate for changes since %s ===\n' "$base"
     "$bin/mutation-scope" "$base"
     if [[ -s .agent/reports/mutation/scope.txt ]]; then

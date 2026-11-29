@@ -6,7 +6,7 @@ AGENT_TICKET := $(shell .agent/bin/active-ticket)
 SPEC_TICKET ?= $(AGENT_TICKET)
 CHECK_LOG := .agent/reports/$(if $(AGENT_TICKET),$(AGENT_TICKET),no-ticket)/checks.log
 
-.PHONY: mutation ci check check-spec check-draft questions-lint-ticket test-red verify-green-all verify-green-others verify-red-ticket trace tests-lock-check lock-verify-all docs-check
+.PHONY: mutation ci check check-land land-test check-spec check-draft questions-lint-ticket test-red verify-green-all verify-green-others verify-red-ticket trace tests-lock-check lock-verify-all docs-check
 
 ## Entry point for CI (BASE_SHA = PR base): spec gate on the PR's last spec commit, full gate on HEAD.
 ci:
@@ -16,6 +16,15 @@ ci:
 ## Full gate (implement phase, CI): everything green, every locked test of every ticket passed.
 check:
 	@.agent/bin/run-checks "$(CHECK_LOG)" typecheck lint fmt-check test verify-green-all trace tests-lock-check lock-verify-all docs-check
+
+## The full gate with land's selection in place of the full suite (docs/land.md, gate mode): CI sets
+## LAND_MAP_DIR (the map from `.agent/bin/land fetch-map`) and LAND_OUT (where the attestation goes).
+check-land:
+	@.agent/bin/run-checks "$(CHECK_LOG)" typecheck lint fmt-check land-test verify-green-all trace tests-lock-check lock-verify-all docs-check
+
+land-test:
+	@test -n "$(LAND_MAP_DIR)" && test -n "$(LAND_OUT)" || { echo "land-test: LAND_MAP_DIR and LAND_OUT are required" >&2; exit 1; }
+	@.agent/bin/land run "$(LAND_MAP_DIR)" "$(LAND_OUT)"
 
 ## Spec gate: contracts compile, specs trace to criteria, every locked test of SPEC_TICKET fails on
 ## NotImplemented, nothing else fails, and every other ticket stays green.
