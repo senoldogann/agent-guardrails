@@ -8,6 +8,7 @@ lint:
 
 test:
 	tests/hooks-global.sh
+	tests/land.sh
 	tests/pr-target.sh
 	tests/guardrails-cli.sh
 	tests/security.sh
