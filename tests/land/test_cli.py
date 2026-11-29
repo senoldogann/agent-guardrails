@@ -39,7 +39,7 @@ def test_the_newest_successful_default_branch_run_supplies_the_map() -> None:
     "override",
     [
         {"head_branch": "feat/x"},
-        {"path": ".github/workflows/other.yml"},
+        {"path": ".github/workflows/land-map.yml"},
         {"event": "push"},
         {"event": "pull_request"},
     ],

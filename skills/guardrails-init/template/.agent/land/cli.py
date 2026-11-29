@@ -5,7 +5,7 @@ Usage (through .agent/bin/land, from the project root):
       Runs the full suite with pytest_land and writes the impact map of HEAD. Exits with pytest's status, so a red
       suite fails the nightly run; the map is written either way.
   cli.py fetch-map <default-branch> <out-dir>
-      Writes <out-dir>/map.json from the newest successful land-map run of the default branch, read through the
+      Writes <out-dir>/map.json from the newest successful land-map job run (checks-python.yml, nightly or by hand) of the default branch, read through the
       GitHub Actions API, and <out-dir>/status.json with why the map cannot be used (or null).
   cli.py select <map-dir> <head>
       Prints the selection for <head> as JSON.
@@ -36,7 +36,7 @@ import land
 from land import ChangedFile, Context, ImpactMap, Selection
 
 COVERAGE_REQUIREMENT = "coverage==7.10.7"
-MAP_WORKFLOW = ".github/workflows/land-map.yml"
+MAP_WORKFLOW = ".github/workflows/checks-python.yml"
 MAP_ARTIFACT = "land-map"
 MAP_EVENTS = ("schedule", "workflow_dispatch")
 MAX_MAP_AGE = datetime.timedelta(days=7)
@@ -214,7 +214,7 @@ def command_fetch_map(default_branch: str, out_dir: Path) -> int:
     if not token or not repository:
         raise LandError("fetch-map needs GITHUB_TOKEN and GITHUB_REPOSITORY (it runs in GitHub Actions)")
     branch = urllib.parse.quote(default_branch, safe="")
-    url = f"{api}/repos/{repository}/actions/workflows/land-map.yml/runs?branch={branch}&per_page=30"
+    url = f"{api}/repos/{repository}/actions/workflows/checks-python.yml/runs?branch={branch}&per_page=30"
     run, problem = newest_map_run(runs_of(api_json(url, token)), default_branch)
     if run is None:
         write_json(out_dir / "status.json", {"problem": problem or "no successful land-map run of the default branch"})
