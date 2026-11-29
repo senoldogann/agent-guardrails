@@ -1,4 +1,0 @@
-# file: /Users/dogan/myprojects/agent-guardrails-worktrees/land-gate/skills/guardrails-init/template/.agent/land/land.py
-# hypothesis_version: 6.141.1
-
-['#', '.github/*.md', '.github/FUNDING.yml', '::', '\\bimportlib\\b|\\b', '__imp', 'after', 'before', 'commit', 'created', 'equal', 'files', 'format', 'full', 'head', 'locked spec test', 'map_commit', 'owned', 'passed', 'selection', 'skipped', 'test', 'test_files', 'tools', 'tree', 'units']
