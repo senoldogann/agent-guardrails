@@ -216,13 +216,48 @@ divided by the PRs that ran a selection.
 
 ### 6. Measurement
 
-A README table filled in from real runs:
+`scripts/land-replay.py <repo> <commits> <map-every> <out.json>` measures land on a Python project's history
+without any GitHub setup. It replays the last commits one by one:
+- it builds the map with the kit's `pytest_land` on the commit before the first one, then again every
+  `<map-every>` commits;
+- it computes land's selection for each commit with the kit's own `land.py` and `land-kinds`;
+- it runs the full suite on that commit;
+- it counts a miss when a test that passed on the previous commit fails and the selection left it out.
+
+**First measurement: [pallets/click](https://github.com/pallets/click)**, the last 30 commits of `main` up to
+`08b803c` (2026-11-29). The suite had 1,943 to 2,653 tests, on Python 3.12 on an M-series Mac.
+
+| Map refreshed | Commits with a selection | Test time, full suite → land | Units selected (all commits) | Misses |
+| --- | --- | --- | --- | --- |
+| every 5 commits (like a nightly map) | 2 of 30 | 323 s → 311 s (−4%) | 96% | 0 |
+| before every commit (a map per merge) | 8 of 30 | 238 s → 201 s (−16%) | 80% | 0 |
+
+Where a selection was possible, it was small:
+- 28 of 1,965 tests for a change to deprecation tests;
+- 310 to 323 of about 1,990 for fixes in one module;
+- none for a documentation change.
+
+What forced the full suite (with a fresh map):
+
+| Rule | Commits | What changed |
+| --- | --- | --- |
+| Rule 5, code outside a function body | 11 | Click changes class attributes, imports, signatures and module constants often |
+| Rule 4, configuration or guardrail files | 11 | `pyproject.toml`; `.github/` workflows and issue templates |
+
+With a nightly map, a single configuration change on the default branch forces the full suite for every PR
+until the next map. Changes are measured against the map (section 2), so the changes already on the default
+branch count as changed.
+
+The history had no new test failures, so the zero misses show only that nothing was missed, not how well land
+catches failures. Click is also a tightly coupled library: almost every test executes `core.py`. These numbers
+are a floor, not a typical result.
+
+The remaining rows of the table are still open:
 
 | Repository | Full suite | Selective (median) | Units selected (median) | Nightly misses |
 | --- | --- | --- | --- | --- |
-| a Python fixture project | | | | |
 | a TypeScript fixture project | | | | |
-| guardrails-review-lab (Python) | | | | |
+| a project with independent modules (an application, not a library) | | | | |
 | the kit itself (D11) | | | | |
 
 ## What land guarantees
