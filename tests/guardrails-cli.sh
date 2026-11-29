@@ -277,7 +277,7 @@ done
 changed_check() { python3 -I -S -B "$template/.agent/workflow/check.py" changed-problems "$1"; }
 fake_land='on: pull_request\njobs:\n  land-python:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n'
 expect_eq "a job named land-python outside land's files is refused" \
-  "$(printf "$fake_land" | changed_check .github/workflows/x.yml | grep -c 'belongs to a required check')" 1
+  "$(printf '%b' "$fake_land" | changed_check .github/workflows/x.yml | grep -c 'belongs to a required check')" 1
 expect_eq "land-map.yml may define its land-map job" \
   "$(changed_check .github/workflows/land-map.yml <"$template/.github/workflows/land-map.yml")" ""
 expect_eq "land-map.yml's job elsewhere is refused" \
