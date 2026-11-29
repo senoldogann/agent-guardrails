@@ -758,7 +758,8 @@ else ok; fi
 echo "changes_enforcement"
 for path in .github/workflows/ci.yml .github/security-ignore .github/CODEOWNERS .agent/bin/run-checks .claude/settings.json Makefile \
   sub/Makefile .agent/common.mk CODEOWNERS .cursor/hooks.json .codex/hooks.json .github/workflows/agent-notify.yml \
-  .agent/bin/notify-team; do
+  .agent/bin/notify-team .agent/bin/land .agent/bin/land-kinds .agent/land/land.py .agent/land/cli.py \
+  .agent/land/pytest_land.py .github/land-no-tests .github/workflows/checks-python.yml; do
   if changes_enforcement "$path"; then ok; else fail "$path changes what CI enforces"; fi
 done
 for path in src/Makefile.ts specs/A-1/spec.lock README.md; do
