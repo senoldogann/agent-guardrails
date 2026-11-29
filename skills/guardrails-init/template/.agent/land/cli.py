@@ -514,7 +514,7 @@ def command_run(map_dir: Path, out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "results.tsv").write_text((RESULTS / "test.tsv").read_text())
     selected = "the full suite" if selection.full is not None else f"{len(selection.units)} test(s) and {len(selection.test_files)} test file(s)"
-    print(f"land run: {selected}; pytest status {status}")
+    print(f"land run: {selected}; runner status {status}")
     return status
 
 

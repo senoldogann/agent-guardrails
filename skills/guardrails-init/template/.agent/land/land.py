@@ -104,6 +104,10 @@ def select(imap: ImpactMap, changes: Sequence[ChangedFile], context: Context) ->
             for unit in imap.units:
                 if unit.startswith(change.path + "::"):
                     reasons.setdefault(unit, set()).add(f"in changed test file {change.path}")
+            # A test-kind file can hold no tests of its own (a helper or fixture under tests/): the units that executed
+            # or read it depend on it like on any source file.
+            for unit in users.get(change.path, ()):
+                reasons.setdefault(unit, set()).add(f"executed {change.path}")
             continue
         executed_by = users.get(change.path, ())
         if executed_by:
