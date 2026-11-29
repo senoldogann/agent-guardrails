@@ -51,9 +51,10 @@ from land import ChangedFile, Context, ImpactMap, Selection
 from lang_node import ADAPTER as NODE
 from lang_python import ADAPTER as PYTHON
 from lang_rust import ADAPTER as RUST
+from lang_swift import ADAPTER as SWIFT
 
 # The language adapters (adapter.py), one per checks-<lang> workflow land supports.
-ADAPTERS: Tuple[Adapter, ...] = (PYTHON, NODE, RUST)
+ADAPTERS: Tuple[Adapter, ...] = (PYTHON, NODE, RUST, SWIFT)
 
 MAP_WORKFLOW = ".github/workflows/land-map.yml"
 MAP_ARTIFACT = "land-map"
