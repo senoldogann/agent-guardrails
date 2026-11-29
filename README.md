@@ -156,11 +156,14 @@ App cannot change workflow files:
    (`skills/guardrails-init/template/`) over the kit files:
    - `.agent/`, exactly: remove files the template no longer has;
    - `.claude/settings.json` and `.cursor/hooks.json`;
-   - `.github/workflows/security.yml` and `.github/workflows/agent-notify.yml`;
+   - `.github/workflows/security.yml`, `.github/workflows/agent-notify.yml` and `.github/workflows/land-map.yml`;
    - each `.github/workflows/checks-<lang>.yml`, from `ci/`;
    - the guardrails section of `AGENTS.md` between its start and end markers, from `AGENTS.section.md`.
 2. If `.github/workflows/agent-guard.yml` changed, leave it out of this PR. The guard on the default branch
    refuses a change to its own triggers together with other kit files, so it follows in a second PR, alone.
+   The same holds for `.github/workflows/land-verify.yml` the first time a project takes it: the guard on the
+   default branch accepts its `checks: write` only once its own `check.py` knows the land exception, so it goes
+   in a second PR, after the kit files.
 3. Push the branch, open the PR, and approve it like any other. Its kit files are marked `!!` for your second
    confirmation.
 4. Run `guardrails on <owner/repo>`, so that the rulesets require any new check.
