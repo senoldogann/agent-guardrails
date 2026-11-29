@@ -900,6 +900,21 @@ land_mode() {
   printf '%s\n' "$out"
 }
 
+# Reads `GET repos/{repo}/actions/workflows/land-map.yml/runs?branch=<default>` on stdin and prints why land's map is
+# red, or nothing: the newest finished run of the default branch (cancelled runs skipped, as land skips them) that did
+# not succeed. While it is red every PR runs the full suite, and the run's summary lists the merged changes that may
+# have let a failing test through (land misses). Argument: the default branch.
+land_map_problem() {
+  jq -r --arg branch "$1" '
+    [.workflow_runs[]? | select(.path == ".github/workflows/land-map.yml" and .head_branch == $branch
+      and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")
+      and .status == "completed" and .conclusion != "cancelled")]
+    | sort_by(.created_at, (.run_number // 0), .id) | last
+    | if . == null or .conclusion == "success" then empty
+      else "land'"'"'s map run on \($branch) concluded \(.conclusion): the full suite fails there, so every PR runs it in full until it passes. Its summary lists the merged changes that may have let a failing test through: \(.html_url)"
+      end'
+}
+
 # The land checks that gate mode adds (docs/land.md): land-<lang> for each checks-<lang> job whose language land
 # supports, one per line. Argument: checks-<lang> job names, one per line.
 land_checks() {

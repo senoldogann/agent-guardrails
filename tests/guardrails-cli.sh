@@ -876,6 +876,20 @@ expect_eq "gate mode without a required land check is an alarm" \
   "$(jq -c '.land = "gate"' <<<"$plain_rules" | ruleset_problems | grep -c 'no land-<lang> check is required')" 1
 expect_eq "shadow mode needs no land check" "$(jq -c '.land = "shadow"' <<<"$plain_rules" | ruleset_problems)" ""
 
+land_runs() { # <conclusion> <event>...: a runs answer, newest last
+  local i=0 conclusion
+  for conclusion in "$@"; do
+    i=$((i + 1))
+    jq -n -c --arg c "$conclusion" --argjson i "$i" '{path: ".github/workflows/land-map.yml", head_branch: "main",
+      event: "push", status: "completed", conclusion: $c, created_at: "2026-11-29T0\($i):00:00Z", run_number: $i, id: $i,
+      html_url: "https://example.invalid/runs/\($i)"}'
+  done | jq -s -c '{workflow_runs: .}'
+}
+expect_eq "a green newest map run is no alarm" "$(land_runs failure success | land_map_problem main)" ""
+expect_eq "a red newest map run is an alarm with its run" \
+  "$(land_runs success failure | land_map_problem main | grep -c 'concluded failure.*runs/2')" 1
+expect_eq "a cancelled newest map run is skipped" "$(land_runs success cancelled | land_map_problem main)" ""
+
 echo "ruleset_problems"
 checks=$(pinned_checks checks-node)
 review_mode=$(jq -n -c --argjson b "$(branch_ruleset agent-guardrails "$checks")" \

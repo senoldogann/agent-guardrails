@@ -706,7 +706,7 @@ live_rulesets() {
 # Prints the inbox items of one enforced repository: its "repo" line, its ruleset alarms and notes, and its PRs.
 # Dies when GitHub cannot read the repository. Argument: owner/repo.
 repo_section() {
-  local repo=$1 state rulesets problems items kind url title note sha problem queued security_workflow
+  local repo=$1 state rulesets problems items kind url title note sha problem queued security_workflow map_runs land_problem
   rulesets=$(live_rulesets "$repo") || exit 1
   queued='[]'
   # Only a repository whose branch ruleset requires the queue can have PRs in it: one more call only there.
@@ -732,6 +732,14 @@ repo_section() {
     printf 'alarm\037%s\037\037\037%s: %s. If you did not change it, check the audit log; restore with: guardrails on %s\n' \
       "$repo" "$repo" "$problem" "$repo"
   done <<<"$problems"
+  # land (docs/land.md): a red map run means the default branch's full suite fails.
+  if [[ -n $(jq -r '.land // ""' <<<"$rulesets") ]]; then
+    map_runs=$(gh api "repos/$repo/actions/workflows/land-map.yml/runs?branch=$(jq -rn --arg b "$(jq -r .defaultBranch <<<"$rulesets")" '$b | @uri')&per_page=20") ||
+      die "cannot read the land map runs of $repo"
+    land_problem=$(land_map_problem "$(jq -r .defaultBranch <<<"$rulesets")" <<<"$map_runs") ||
+      die "cannot read the land map runs of $repo (jq's error is above)"
+    [[ -z $land_problem ]] || printf 'alarm\037%s\037\037\037%s: %s\n' "$repo" "$repo" "$land_problem"
+  fi
   items=$(repo_items "$repo" "$queued") || exit 1
   while IFS=$'\t' read -r kind url title note sha; do
     [[ -n $kind ]] || continue

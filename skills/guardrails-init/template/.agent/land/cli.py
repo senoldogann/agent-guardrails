@@ -17,6 +17,8 @@ Usage (through .agent/bin/land, from the project root):
       Gate mode: runs only the selection for HEAD (the full suite with `make test` when land requires it), writes the
       normalized results as `make test` does, and <out-dir>/attestation.json and results.tsv. Exits with pytest's
       status.
+  cli.py misses <default-branch> <map.json> <results.tsv> <out-dir>
+      After a red map run: the merged changes that may have let a now-failing test through (misses.json, misses.md).
   cli.py fetch-attestation <run-id> <head> <out.zip>
       Writes the land-attestation artifact of that checks run, for that head, as GitHub lists it.
   cli.py verify <map-dir> <attestation.zip> <head> <out-dir>
@@ -546,8 +548,92 @@ def command_verify(map_dir: Path, archive_path: Path, head: str, out_dir: Path) 
     return 0
 
 
+def recorded_selection(text: str) -> Optional[Selection]:
+    """The selection a land-<lang> check recorded in its output text (land-verify.yml writes the attestation's
+    selection there), or None when the text holds none."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    full, units, files = value.get("full"), value.get("units"), value.get("test_files")
+    if full is not None and not isinstance(full, str):
+        return None
+    if not isinstance(units, list) or not isinstance(files, list):
+        return None
+    return Selection(full=full, units={str(u): () for u in units}, test_files=tuple(str(f) for f in files))
+
+
+def merged_selection(api: str, repository: str, token: str, commit: str, check: str) -> Optional[Selection]:
+    """The selection the land check of the PR that `commit` merged recorded on that PR's head, or None."""
+    pulls = json.loads(api_get(f"{api}/repos/{repository}/commits/{commit}/pulls", token))
+    heads = [str(pr["head"]["sha"]) for pr in pulls if isinstance(pr, dict) and pr.get("merged_at") and isinstance(pr.get("head"), dict)] if isinstance(pulls, list) else []
+    for head in heads:
+        runs = api_json(f"{api}/repos/{repository}/commits/{head}/check-runs?check_name={check}&per_page=100", token).get("check_runs")
+        done = [run for run in (runs if isinstance(runs, list) else []) if isinstance(run, dict) and run.get("status") == "completed"]
+        if done:
+            newest = max(done, key=lambda run: (str(run.get("completed_at")), int(str(run.get("id") or 0))))
+            output = newest.get("output")
+            text = output.get("text") if isinstance(output, dict) else None
+            if isinstance(text, str):
+                return recorded_selection(text)
+    return None
+
+
+def command_misses(default_branch: str, map_file: Path, results_file: Path, out_dir: Path) -> int:
+    """After a red map run on the default branch (land-map.yml): which changes merged since the last green map may
+    have let a now-failing test through (land.misses). Writes misses.json and misses.md; exits 0 when it could
+    judge, whatever it found."""
+    token = os.environ.get("GITHUB_TOKEN", "")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    if not token or not repository:
+        raise LandError("misses needs GITHUB_TOKEN and GITHUB_REPOSITORY (it runs in GitHub Actions)")
+    imap = land.map_from_json(json.loads(map_file.read_text()))
+    results, _ = land.results_from_tsv(results_file.read_text())
+    failing = frozenset(unit for unit, status in results.items() if status in ("failed", "error"))
+    branch = urllib.parse.quote(default_branch, safe="")
+    runs = runs_of(api_json(f"{api}/repos/{repository}/actions/workflows/land-map.yml/runs?branch={branch}&per_page=30", token))
+    previous, _ = newest_map_run(runs, default_branch)
+    since = str(previous.get("head_sha")) if previous is not None else ""
+    head = git("rev-parse", "HEAD").strip()
+    span = f"{since}..{head}" if since else head
+    commits = git("rev-list", "--first-parent", "--max-count=100", span).split()
+    check = "land-" + str(imap.tools.get("language", "python"))
+    merged = [
+        land.MergedChange(
+            commit=commit,
+            changed=frozenset(path for path in git("diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", commit).split("\n") if path),
+            selection=merged_selection(api, repository, token, commit, check),
+        )
+        for commit in commits
+    ]
+    found = land.misses(failing, imap, merged)
+    write_json(out_dir / "misses.json", {
+        "since": since or None,
+        "failing": sorted(failing),
+        "misses": [{"commit": m.commit, "test": m.test, "unknown": m.unknown} for m in found],
+    })
+    lines = [f"### land: the full suite failed on the default branch ({len(failing)} test(s))", ""]
+    sure = [m for m in found if not m.unknown]
+    unsure = [m for m in found if m.unknown]
+    lines.append(f"{len(sure)} miss(es): a merged change left out a test it touched, which now fails.")
+    lines += [f"- `{m.commit[:12]}` left out `{m.test}`" for m in sure]
+    if unsure:
+        lines += ["", f"{len(unsure)} change(s) touched a failing test and have no land record (merged without land's check):"]
+        lines += [f"- `{m.commit[:12]}` and `{m.test}`" for m in unsure]
+    if failing and not found:
+        lines += ["", "No merged change left out a failing test it touched: an interaction between changes, a flaky test, or a dependency the map cannot see."]
+    lines += ["", "Every PR runs the full suite until the map run passes again."]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "misses.md").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    return 0
+
+
 def main(argv: Sequence[str]) -> int:
-    commands = {"map": 1, "fetch-map": 2, "fetch-attestation": 3, "select": 2, "shadow": 4, "run": 2, "verify": 4}
+    commands = {"map": 1, "fetch-map": 2, "fetch-attestation": 3, "select": 2, "shadow": 4, "run": 2, "verify": 4, "misses": 4}
     if len(argv) < 1 or argv[0] not in commands or len(argv) - 1 != commands[argv[0]]:
         print(__doc__, file=sys.stderr)
         return 2
@@ -558,6 +644,8 @@ def main(argv: Sequence[str]) -> int:
             return command_fetch_map(argv[1], Path(argv[2]))
         if argv[0] == "select":
             return command_select(Path(argv[1]), argv[2])
+        if argv[0] == "misses":
+            return command_misses(argv[1], Path(argv[2]), Path(argv[3]), Path(argv[4]))
         if argv[0] == "fetch-attestation":
             return command_fetch_attestation(argv[1], argv[2], Path(argv[3]))
         if argv[0] == "run":
