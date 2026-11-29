@@ -265,9 +265,9 @@ expect_eq "land-verify.yml writes checks only at its own path" \
   "$(workflow_token_problems .github/workflows/other.yml <"$verify_yml" | grep -c 'write checks')" 1
 for variant in \
   's/    types: \[completed\]/    types: [completed]\n  pull_request:/' \
-  's/    workflows: \[checks-python\]/    workflows: [checks-python, other]/' \
+  's/    workflows: \[checks-python, checks-node, checks-rust, checks-swift\]/    workflows: [checks-python, other]/' \
   's/      checks: write/      checks: write\n      contents: write/' \
-  's/      - name: Report land-python on the PR head/      - uses: actions\/checkout@v7\n      - name: Report land-python on the PR head/' \
+  's/      - name: Report land-<lang> on the PR head/      - uses: actions\/checkout@v7\n      - name: Report land-<lang> on the PR head/' \
   's/^  contents: read$/  contents: write/'; do
   problems=$(perl -pe "$variant" "$verify_yml" | workflow_token_problems .github/workflows/land-verify.yml)
   if [[ $problems == *"write checks"* ]]; then ok; else fail "land-verify.yml variant kept its checks grant: $variant"; fi
@@ -278,10 +278,10 @@ changed_check() { python3 -I -S -B "$template/.agent/workflow/check.py" changed-
 fake_land='on: pull_request\njobs:\n  land-python:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n'
 expect_eq "a job named land-python outside land's files is refused" \
   "$(printf '%b' "$fake_land" | changed_check .github/workflows/x.yml | grep -c 'belongs to a required check')" 1
-expect_eq "land-map.yml may define its land-map job" \
+expect_eq "land-map.yml may define its land-map jobs" \
   "$(changed_check .github/workflows/land-map.yml <"$template/.github/workflows/land-map.yml")" ""
-expect_eq "land-map.yml's job elsewhere is refused" \
-  "$(changed_check .github/workflows/x.yml <"$template/.github/workflows/land-map.yml" | grep -c 'belongs to a required check')" 1
+expect_eq "land-map.yml's jobs elsewhere are refused" \
+  "$(changed_check .github/workflows/x.yml <"$template/.github/workflows/land-map.yml" | grep -c 'belongs to a required check')" 5
 expect_eq "land-verify.yml as the kit ships it is accepted when a PR adds it" \
   "$(changed_check .github/workflows/land-verify.yml <"$template/.github/workflows/land-verify.yml")" ""
 # A bootstrap checkout's workflows are all checked, dot-named ones included.
@@ -859,8 +859,9 @@ run_shim() {
   set -e
 }
 echo "land checks"
-expect_eq "gate mode adds land-python for the Python checks only" "$(land_checks $'checks-node\nchecks-python')" land-python
-expect_eq "no land check for languages land does not support" "$(land_checks checks-node)" ""
+expect_eq "gate mode adds a land check for each language land supports" \
+  "$(land_checks $'checks-node\nchecks-python\nchecks-rust\nchecks-swift' | paste -sd, -)" land-node,land-python,land-rust,land-swift
+expect_eq "no land check for a checks workflow land does not know" "$(land_checks checks-go)" ""
 land_checks_json=$(pinned_checks $'checks-python\nland-python')
 expect_eq "land-python is required from GitHub Actions" \
   "$(jq -r '.[] | select(.context == "land-python") | .integration_id' <<<"$land_checks_json")" 15368

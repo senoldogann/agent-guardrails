@@ -903,7 +903,10 @@ land_mode() {
 # The land checks that gate mode adds (docs/land.md): land-<lang> for each checks-<lang> job whose language land
 # supports, one per line. Argument: checks-<lang> job names, one per line.
 land_checks() {
-  awk '$0 == "checks-python" { print "land-python" }' <<<"$1"
+  awk '$0 == "checks-python" || $0 == "checks-node" || $0 == "checks-rust" || $0 == "checks-swift" {
+    sub(/^checks-/, "land-")
+    print
+  }' <<<"$1"
 }
 
 # The required checks of a kit repository as ruleset entries: guard, security and each checks-<lang> job, pinned

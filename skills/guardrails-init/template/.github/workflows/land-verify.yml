@@ -1,5 +1,5 @@
-# land (docs/land.md), gate mode (repository variable GUARDRAILS_LAND=gate): judges every checks-python run of a
-# pull request from the DEFAULT branch and reports the required check land-python on the PR's head.
+# land (docs/land.md), gate mode (repository variable GUARDRAILS_LAND=gate): judges every checks-<lang> run of a
+# pull request from the DEFAULT branch and reports the required check land-<lang> on the PR's head.
 # workflow_run always runs this file, and the land code it checks out, from the default branch, never a PR's copy.
 # The PR's run is read only as data: its land-attestation artifact, through the API, by run id and head SHA, read in
 # memory (exactly attestation.json and results.tsv). The verify job is read-only and recomputes land's selection with
@@ -9,7 +9,7 @@
 name: land-verify
 on:
   workflow_run:
-    workflows: [checks-python]
+    workflows: [checks-python, checks-node, checks-rust, checks-swift]
     types: [completed]
 permissions:
   contents: read
@@ -17,7 +17,7 @@ jobs:
   verify:
     if: >-
       vars.GUARDRAILS_LAND == 'gate' && github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.path == '.github/workflows/checks-python.yml'
+      && contains(fromJSON('[".github/workflows/checks-python.yml", ".github/workflows/checks-node.yml", ".github/workflows/checks-rust.yml", ".github/workflows/checks-swift.yml"]'), github.event.workflow_run.path)
       && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -78,22 +78,25 @@ jobs:
     needs: verify
     if: >-
       always() && vars.GUARDRAILS_LAND == 'gate' && github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.path == '.github/workflows/checks-python.yml'
+      && contains(fromJSON('[".github/workflows/checks-python.yml", ".github/workflows/checks-node.yml", ".github/workflows/checks-rust.yml", ".github/workflows/checks-swift.yml"]'), github.event.workflow_run.path)
       && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       checks: write
     steps:
-      - name: Report land-python on the PR head
+      - name: Report land-<lang> on the PR head
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_PATH: ${{ github.event.workflow_run.path }}
           CONCLUSION: ${{ needs.verify.outputs.conclusion == 'success' && 'success' || 'failure' }}
           SUMMARY: ${{ needs.verify.outputs.summary }}
         run: |
           text=$(printf '%s' "$SUMMARY" | base64 -d 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' || true)
           [[ -n $text ]] || text="land-verify could not judge this run; see the land-verify workflow run."
+          lang=${RUN_PATH#.github/workflows/checks-}
+          lang=${lang%.yml}
           gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" \
-            -f name=land-python -f head_sha="$HEAD_SHA" -f status=completed -f conclusion="$CONCLUSION" \
+            -f name="land-$lang" -f head_sha="$HEAD_SHA" -f status=completed -f conclusion="$CONCLUSION" \
             -f "output[title]=land: ${CONCLUSION}" -f "output[summary]=$text" >/dev/null
