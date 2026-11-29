@@ -9,8 +9,9 @@ echo "land"
 cd "$kit/tests/land"
 uv run --quiet --no-project --python 3.9 --with 'pytest==8.4.2' --with 'hypothesis==6.141.1' \
   python -I -B -m pytest -q -p no:cacheprovider -o pythonpath="$kit/skills/guardrails-init/template/.agent/land" .
-# Bytecode must never be tracked: the template is copied into projects, and ci-guard refuses __pycache__ in a PR.
-if tracked=$(git -C "$kit" ls-files | grep -E '(^|/)__pycache__/|\.pyc$'); then
-  printf 'FAIL bytecode is tracked:\n%s\n' "$tracked"
+# Bytecode and test caches must never be tracked: the template is copied into projects, and ci-guard refuses
+# __pycache__ in a PR.
+if tracked=$(git -C "$kit" ls-files | grep -E '(^|/)(__pycache__|\.hypothesis)/|\.pyc$'); then
+  printf 'FAIL bytecode or a test cache is tracked:\n%s\n' "$tracked"
   exit 1
 fi
