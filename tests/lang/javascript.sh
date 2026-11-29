@@ -3,11 +3,12 @@
 # The adapters and integrity guard are shared with TypeScript (see typescript.sh for the tamper cases).
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/land-lib.sh"
 
 new_project javascript
 cd "$project"
 printf '{ "name": "lang-js", "private": true, "type": "module" }\n' >package.json
-pnpm add -D vitest fast-check @stryker-mutator/core @stryker-mutator/vitest-runner >"$project/.setup.log" 2>&1 || {
+pnpm add -D typescript vitest fast-check @stryker-mutator/core @stryker-mutator/vitest-runner >"$project/.setup.log" 2>&1 || {
   cat "$project/.setup.log"
   exit 1
 }
@@ -117,5 +118,8 @@ run_mutation "invariant" src/domain/split.js
 expect_all_killed "invariant: zero non-killed mutants"
 expect_mutant "invariant: '/ 100n -> * 100n' is killed by an assertion" killed "+ 50n) * 100n"
 expect_mutant "invariant: the invariant's own mutants are not counted" invalid "(inside a kit invariant, not counted)"
+
+write_correct
+run_land_node js
 
 finish javascript

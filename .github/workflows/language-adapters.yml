@@ -67,9 +67,12 @@ jobs:
       - if: matrix.toolchain == 'rust'
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          components: clippy, rustfmt
+          components: clippy, rustfmt, llvm-tools-preview
       - if: matrix.toolchain == 'rust'
         run: cargo install --locked cargo-mutants@27.1.0
+      # land's Rust map (tests/lang/rust.sh) measures per-test coverage with this exact version.
+      - if: matrix.toolchain == 'rust'
+        run: cargo install --locked cargo-llvm-cov --version 0.9.0
       - if: matrix.toolchain == 'xcode'
         name: Select the newest Xcode
         run: |

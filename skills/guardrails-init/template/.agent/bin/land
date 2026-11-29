@@ -3,15 +3,16 @@
 #        land fetch-map <default-branch> <out-dir>
 #        land select <map-dir> <head>
 #        land shadow <map-dir> <head> <results-dir> <out-dir>
-# Selective, attested test runs (docs/land.md in the agent-guardrails kit). This version supports Python
-# projects in trial mode: CI still runs the full suite, and `shadow` reports what land would have selected and
-# which failing tests that selection would have missed. See .agent/land/cli.py for each command.
+#        land run <map-dir> <out-dir>
+#        land fetch-attestation <run-id> <head> <out.zip>
+#        land verify <map-dir> <attestation.zip> <head> <out-dir>
+# Selective, attested test runs (docs/land.md in the agent-guardrails kit). The language comes from the project's
+# manifest (.agent/land/adapter.py). See .agent/land/cli.py for each command.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
-[[ $# -ge 1 ]] || die "usage: land map|fetch-map|select|shadow ... (see .agent/bin/land)"
+[[ $# -ge 1 ]] || die "usage: land map|fetch-map|select|shadow|run|fetch-attestation|verify ... (see .agent/bin/land)"
 # The directory of this script, resolved before cd_project_root: a relative $0 names it from where it was called.
 bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 cd_project_root
-[[ -f pyproject.toml ]] || die "land supports Python projects (pyproject.toml) in this version"
 # -S: no site packages, since land's own code needs only the standard library; -B: no bytecode next to it.
 exec python3 -S -B "$bin/../land/cli.py" "$@"

@@ -1,10 +1,10 @@
 # Land: selective, attested test runs
 
-**Status: the owner accepted this design. For Python, both trial mode and gate mode are implemented. TS/JS, Rust
-and Swift are not yet.** Each decision lists the recommended option first, with its reason, and an independent
+**Status: the owner accepted this design. Trial mode, gate mode and the miss report are implemented for Python,
+TypeScript/JavaScript, Rust and Swift packages.** Each decision lists the recommended option first, with its reason, and an independent
 red-team review shaped them (see "Review outcome").
 
-## What is implemented (Python)
+## What is implemented
 
 Land has two modes, chosen with the repository variable `GUARDRAILS_LAND`. A PR cannot change that variable, and
 the agent's App cannot set it.
@@ -65,10 +65,27 @@ The pieces:
 - **The verifier accepts only the newest map.** A map that lands between a PR's checks and its verification
   fails the check, and rerunning the checks fixes it. Accepting the second-newest map is not implemented.
 
-**Not yet implemented:**
-- the nightly miss report and its inbox alarm (section 5);
-- TS/JS, Rust and Swift;
-- the rest of the measurement table (section 6).
+**Languages.** Each language is an adapter (`.agent/land/adapter.py`) chosen by the manifest at the repository root.
+A repository with the manifests of several languages is refused.
+
+| Language | Unit | Map | Rule 5 reader | Reads recorded |
+| --- | --- | --- | --- | --- |
+| Python (`pyproject.toml`) | test | coverage.py contexts per test, setup to teardown | Python's `ast` | yes (`open` audit hook) |
+| TS/JS (`package.json`) | test file | Vitest V8 coverage, one run per test file (`@vitest/coverage-v8` at Vitest's version, installed for the run only) | the project's `typescript` (5 or 7), through `ts-bodies.mjs` | no |
+| Rust (`Cargo.toml`) | test | cargo-llvm-cov 0.9.0, each test alone with its own profile | a scanner for `fn` bodies (comments, raw strings, lifetimes) | no |
+| Swift (`Package.swift`) | test target | `swift test --enable-code-coverage` per target, merged with llvm-profdata/llvm-cov | a scanner for `func`/`init`/`deinit`/`subscript` and computed-property bodies | no |
+
+Where reads are not recorded, a changed file the map does not know runs the full suite, including a test file or
+fixture. The verifier installs the default branch's node packages, without lifecycle scripts, so it reads TS
+sources with the project's own parser.
+
+**Misses (section 5).** A red `land-map.yml` run lists the changes merged since the last green map that may have let
+a failing test through: those whose `land-<lang>` check recorded a selection that left out a test they touched in
+the newest map, and those with no record. `land-verify.yml` keeps each run's selection in its check's output for
+this; a selection larger than GitHub's 60,000 characters of text is not kept, and such a change counts as
+unknown. While the newest map run is red, every PR runs the full suite, and the inbox raises an alarm.
+
+**Not yet implemented:** the miss rate in `guardrails report`. The misses are in each red map run's summary.
 
 **Not verified on GitHub yet:**
 - that a check run made with `GITHUB_TOKEN` in a `workflow_run` job counts for a ruleset that requires the check

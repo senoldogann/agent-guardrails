@@ -10,6 +10,7 @@ from typing import Dict, List, Tuple
 import pytest
 
 import cli
+import lang_python
 
 BRANCH = "main"
 
@@ -114,4 +115,13 @@ def test_the_attestation_artifact_holds_exactly_its_two_files() -> None:
 
 
 def test_kit_test_ids_become_pytest_node_ids() -> None:
-    assert cli.node_id("tests/test_a.py::TestCart > test_total[1-2]") == "tests/test_a.py::TestCart::test_total[1-2]"
+    assert lang_python.node_id("tests/test_a.py::TestCart > test_total[1-2]") == "tests/test_a.py::TestCart::test_total[1-2]"
+
+
+def test_a_land_check_records_its_selection_for_the_miss_report() -> None:
+    selection = cli.recorded_selection('{"full": null, "units": ["tests/a.py::t"], "test_files": ["tests/b.py"]}')
+    assert selection is not None and selection.full is None
+    assert list(selection.units) == ["tests/a.py::t"] and selection.test_files == ("tests/b.py",)
+    assert cli.recorded_selection('{"full": "uv.lock changed", "units": [], "test_files": []}').full == "uv.lock changed"
+    for broken in ("", "not json", "[]", '{"full": 1, "units": [], "test_files": []}', '{"full": null}'):
+        assert cli.recorded_selection(broken) is None

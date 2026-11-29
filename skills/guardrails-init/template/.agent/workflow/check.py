@@ -74,6 +74,7 @@ AMBIGUOUS_CHARACTERS = {
 GUARD_WORKFLOW = ".github/workflows/agent-guard.yml"
 LAND_VERIFY_WORKFLOW = ".github/workflows/land-verify.yml"
 LAND_MAP_WORKFLOW = ".github/workflows/land-map.yml"
+LAND_CHECKS_WORKFLOWS = ("checks-python", "checks-node", "checks-rust", "checks-swift")
 GUARD_TRIGGER_PROBLEM = (
     "changes the guard trigger (it must stay pull_request_target and merge_group with checks_requested only)"
 )
@@ -283,7 +284,8 @@ def land_verify_report_job(path: str, workflow: YamlMapping) -> Optional[str]:
     shape that keeps PR code away from that token, else None.
 
     workflow_run always runs the default branch's copy of a workflow, never a PR's, so its token is safe from PR
-    code as long as the file has no other trigger. The shape: `on` is exactly workflow_run of [checks-python] with
+    code as long as the file has no other trigger. The shape: `on` is exactly workflow_run of the checks workflows
+    land supports (LAND_CHECKS_WORKFLOWS, in that order) with
     types [completed]; the workflow's own permissions are `contents: read` only; exactly one job writes, it writes
     only checks, and it checks out nothing (it runs no repository code, only the GitHub CLI on the verdict)."""
     if path != LAND_VERIFY_WORKFLOW:
@@ -293,7 +295,7 @@ def land_verify_report_job(path: str, workflow: YamlMapping) -> Optional[str]:
         return None
     trigger = on["workflow_run"]
     if not (isinstance(trigger, dict) and sorted(trigger) == ["types", "workflows"]
-            and trigger["workflows"] == ["checks-python"] and trigger["types"] == ["completed"]):
+            and trigger["workflows"] == list(LAND_CHECKS_WORKFLOWS) and trigger["types"] == ["completed"]):
         return None
     top = lookup(workflow, "permissions")
     if not isinstance(top, dict) or permission_levels(PermissionSet("the workflow", top)) != {"contents": "read"}:
@@ -372,6 +374,11 @@ def own_check_name(path: str) -> str:
     return ""
 
 
+def is_own(name: str, own: str) -> bool:
+    """Whether a reserved name is the workflow's own: its check, or for land-map.yml any land-map-<lang> job."""
+    return name == own or (own == "land-map" and name.startswith("land-map-"))
+
+
 def is_reserved(name: str) -> bool:
     """Names of required checks: a job with such a name would report a check run under it. land's checks
     (land-<lang>) are reported by land-verify.yml through the API, so every land- name is reserved."""
@@ -392,7 +399,7 @@ def name_problems(path: str, workflow: YamlMapping) -> List[str]:
                 problems.append(f"computes the name of job {shown(job_id)} with an expression")
             names.append(name)
         for candidate in names:
-            if is_reserved(normalized(candidate)) and normalized(candidate) != own:
+            if is_reserved(normalized(candidate)) and not is_own(normalized(candidate), own):
                 problems.append(f"defines a job or name {shown(candidate)}, which belongs to a required check")
     return problems
 

@@ -305,15 +305,21 @@ expect_eq "so both approvals are required" "$(approval_rules)" "merge-approval r
 expect_out "the stop says so and keeps the flag" \
   "the agent-guardrails ruleset of acme/shop requires merge-approval now, and its agent-guardrails-review ruleset may still be there, so merges may need both your merge-approval and a code owner's review. Run again: guardrails on acme/shop --status-mode"
 
-# land in gate mode (GUARDRAILS_LAND=gate, docs/land.md) needs a language land supports: acme/shop is TypeScript, so
-# on refuses before any change instead of requiring a land check nothing would ever report.
+# land in gate mode (GUARDRAILS_LAND=gate, docs/land.md): acme/shop is TypeScript, whose checks-node land supports, so
+# on requires land-node from GitHub Actions next to the other checks; without the variable it requires none.
 in_mode review
 printf 'gate\n' >"$fake/land"
 home=$app_home
-expect_eq "gate mode in a repository of a language land does not support is refused" "$(turn_on acme/shop)" 1
-expect_out "the refusal says why and how to undo it" "GUARDRAILS_LAND is gate on acme/shop, but land supports none of its languages"
-expect_eq "no ruleset is written" "$(ruleset_writes)" ""
+expect_eq "gate mode turns on" "$(turn_on acme/shop)" 0
+expect_eq "the branch ruleset requires land-node from GitHub Actions" \
+  "$(jq -r '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]
+    | select(.context == "land-node") | .integration_id' "$fake/branch.json")" 15368
+expect_out "the summary says gate mode" "land: gate mode"
 rm "$fake/land"
+expect_eq "without the variable on turns on again" "$(turn_on acme/shop)" 0
+expect_eq "and requires no land check" \
+  "$(jq -r '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]
+    | select(.context | startswith("land-"))] | length' "$fake/branch.json")" 0
 home=$fake_home
 
 printf '%s passed, %s failed\n' "$passed" "$failed"

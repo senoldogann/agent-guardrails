@@ -1,5 +1,5 @@
-# land (docs/land.md), gate mode (repository variable GUARDRAILS_LAND=gate): judges every checks-python run of a
-# pull request from the DEFAULT branch and reports the required check land-python on the PR's head.
+# land (docs/land.md), gate mode (repository variable GUARDRAILS_LAND=gate): judges every checks-<lang> run of a
+# pull request from the DEFAULT branch and reports the required check land-<lang> on the PR's head.
 # workflow_run always runs this file, and the land code it checks out, from the default branch, never a PR's copy.
 # The PR's run is read only as data: its land-attestation artifact, through the API, by run id and head SHA, read in
 # memory (exactly attestation.json and results.tsv). The verify job is read-only and recomputes land's selection with
@@ -9,7 +9,7 @@
 name: land-verify
 on:
   workflow_run:
-    workflows: [checks-python]
+    workflows: [checks-python, checks-node, checks-rust, checks-swift]
     types: [completed]
 permissions:
   contents: read
@@ -17,7 +17,7 @@ jobs:
   verify:
     if: >-
       vars.GUARDRAILS_LAND == 'gate' && github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.path == '.github/workflows/checks-python.yml'
+      && contains(fromJSON('[".github/workflows/checks-python.yml", ".github/workflows/checks-node.yml", ".github/workflows/checks-rust.yml", ".github/workflows/checks-swift.yml"]'), github.event.workflow_run.path)
       && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -27,6 +27,7 @@ jobs:
     outputs:
       conclusion: ${{ steps.verdict.outputs.conclusion }}
       summary: ${{ steps.verdict.outputs.summary }}
+      selection: ${{ steps.verdict.outputs.selection }}
     steps:
       - name: Check out the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,6 +35,17 @@ jobs:
           ref: refs/heads/${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
+      # The node adapter reads changed sources with the project's own typescript package: the DEFAULT branch's,
+      # installed without lifecycle scripts. Without it every source change would force the full suite.
+      - if: hashFiles('package.json') != ''
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - if: hashFiles('package.json') != ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+      - if: hashFiles('package.json') != ''
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Fetch the PR head (as data)
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -64,8 +76,14 @@ jobs:
           summary=$(jq -r '(if .problems == [] then "The run proves the selection of the default branch'"'"'s land." else (.problems | map("- " + .) | join("\n")) end)
             + "\n\nSelection: " + (.attestation.selection.full // "\(.attestation.selection.units | length) test(s)")' \
             "$RUNNER_TEMP/out/verdict.json" | head -c 50000 | base64 | tr -d '\n')
+          # The run's selection, kept in the check's output so a later red map run can tell which change missed a
+          # test (land misses); left out when it would not fit GitHub's limit for the text.
+          selection=$(jq -c '.attestation.selection // empty | {full, units: (.units | keys), test_files}' \
+            "$RUNNER_TEMP/out/verdict.json" | head -c 60001)
+          [[ ${#selection} -le 60000 ]] || selection=""
           echo "conclusion=$conclusion" >>"$GITHUB_OUTPUT"
           echo "summary=$summary" >>"$GITHUB_OUTPUT"
+          echo "selection=$(printf '%s' "$selection" | base64 | tr -d '\n')" >>"$GITHUB_OUTPUT"
       - name: Keep the verdict
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -78,22 +96,27 @@ jobs:
     needs: verify
     if: >-
       always() && vars.GUARDRAILS_LAND == 'gate' && github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.path == '.github/workflows/checks-python.yml'
+      && contains(fromJSON('[".github/workflows/checks-python.yml", ".github/workflows/checks-node.yml", ".github/workflows/checks-rust.yml", ".github/workflows/checks-swift.yml"]'), github.event.workflow_run.path)
       && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       checks: write
     steps:
-      - name: Report land-python on the PR head
+      - name: Report land-<lang> on the PR head
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_PATH: ${{ github.event.workflow_run.path }}
           CONCLUSION: ${{ needs.verify.outputs.conclusion == 'success' && 'success' || 'failure' }}
           SUMMARY: ${{ needs.verify.outputs.summary }}
+          SELECTION: ${{ needs.verify.outputs.selection }}
         run: |
           text=$(printf '%s' "$SUMMARY" | base64 -d 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' || true)
           [[ -n $text ]] || text="land-verify could not judge this run; see the land-verify workflow run."
+          lang=${RUN_PATH#.github/workflows/checks-}
+          lang=${lang%.yml}
           gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" \
-            -f name=land-python -f head_sha="$HEAD_SHA" -f status=completed -f conclusion="$CONCLUSION" \
-            -f "output[title]=land: ${CONCLUSION}" -f "output[summary]=$text" >/dev/null
+            -f name="land-$lang" -f head_sha="$HEAD_SHA" -f status=completed -f conclusion="$CONCLUSION" \
+            -f "output[title]=land: ${CONCLUSION}" -f "output[summary]=$text" \
+            -f "output[text]=$(printf '%s' "$SELECTION" | base64 -d 2>/dev/null || true)" >/dev/null

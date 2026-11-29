@@ -176,3 +176,22 @@ def test_a_deleted_file_selects_the_units_that_executed_it(imap: ImpactMap, path
 def test_changed_paths_are_those_whose_content_differs(before: Dict[str, str], after: Dict[str, str]) -> None:
     paths = land.changed_paths(before, after)
     assert paths == sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
+
+
+@SETTINGS
+@given(impact_maps(), locked_sets)
+def test_a_changed_test_helper_selects_the_units_that_executed_it(imap: ImpactMap, locked: FrozenSet[str]) -> None:
+    helper = "tests/helpers.py"
+    users = {unit for unit in list(imap.units)[:3]}
+    units = {unit: tuple(sorted(set(files) | ({helper} if unit in users else set()))) for unit, files in imap.units.items()}
+    with_helper = ImpactMap(commit=imap.commit, created=imap.created, tools=imap.tools, files=imap.files, units=units)
+    assert users <= selected(land.select(with_helper, [changed(helper, "test")], context(locked)))
+
+
+@SETTINGS
+@given(impact_maps(), locked_sets)
+def test_an_unknown_test_file_runs_the_full_suite_where_reads_are_not_recorded(imap: ImpactMap, locked: FrozenSet[str]) -> None:
+    fixture = changed("tests/fixtures/data.json", "test")
+    blind = Context(map_problem=None, no_tests=(), reads_recorded=False, locked=locked, inert=land.INERT)
+    assert land.select(imap, [fixture], blind).full is not None
+    assert land.select(imap, [fixture], context(locked)).full is None

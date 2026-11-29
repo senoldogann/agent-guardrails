@@ -17,6 +17,8 @@ Usage (through .agent/bin/land, from the project root):
       Gate mode: runs only the selection for HEAD (the full suite with `make test` when land requires it), writes the
       normalized results as `make test` does, and <out-dir>/attestation.json and results.tsv. Exits with pytest's
       status.
+  cli.py misses <default-branch> <map.json> <results.tsv> <out-dir>
+      After a red map run: the merged changes that may have let a now-failing test through (misses.json, misses.md).
   cli.py fetch-attestation <run-id> <head> <out.zip>
       Writes the land-attestation artifact of that checks run, for that head, as GitHub lists it.
   cli.py verify <map-dir> <attestation.zip> <head> <out-dir>
@@ -44,9 +46,16 @@ from pathlib import Path
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 import land
+from adapter import Adapter, AdapterError
 from land import ChangedFile, Context, ImpactMap, Selection
+from lang_node import ADAPTER as NODE
+from lang_python import ADAPTER as PYTHON
+from lang_rust import ADAPTER as RUST
+from lang_swift import ADAPTER as SWIFT
 
-COVERAGE_REQUIREMENT = "coverage==7.10.7"
+# The language adapters (adapter.py), one per checks-<lang> workflow land supports.
+ADAPTERS: Tuple[Adapter, ...] = (PYTHON, NODE, RUST, SWIFT)
+
 MAP_WORKFLOW = ".github/workflows/land-map.yml"
 MAP_ARTIFACT = "land-map"
 MAP_EVENTS = ("push", "schedule", "workflow_dispatch")
@@ -60,6 +69,16 @@ MAX_MAP_BYTES = 32 * 1024 * 1024
 NO_TESTS_FILE = ".github/land-no-tests"
 DEFAULT_NO_TESTS = ("*.md", "docs/*", "LICENSE", "LICENSE.*", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.svg")
 KINDS_SCRIPT = ".agent/bin/land-kinds"
+
+
+def detect_adapter() -> Adapter:
+    """The language adapter of the project at the current directory, by its manifest at the root. A repository with
+    the manifests of several languages is refused: one map cannot serve two test runners."""
+    found = [adapter for adapter in ADAPTERS if Path(adapter.manifest).is_file()]
+    if len(found) != 1:
+        names = ", ".join(adapter.manifest for adapter in ADAPTERS)
+        raise LandError(f"land needs exactly one of {names} at the repository root, found {len(found)}")
+    return found[0]
 
 
 class LandError(Exception):
@@ -109,34 +128,21 @@ def write_json(path: Path, value: Mapping[str, object]) -> None:
 def command_map(out: Path) -> int:
     if git("status", "--porcelain").strip():
         raise LandError("the working tree must be clean: the map describes HEAD")
+    adapter = detect_adapter()
     head = git("rev-parse", "HEAD").strip()
-    units_file = out.with_suffix(".units.json")
-    environment = dict(os.environ)
-    environment["LAND_UNITS_OUT"] = str(units_file.resolve())
-    environment["PYTHONPATH"] = str(Path(".agent/land").resolve()) + os.pathsep + environment.get("PYTHONPATH", "")
-    units_file.parent.mkdir(parents=True, exist_ok=True)
-    status = subprocess.run(
-        ["uv", "run", "--with", COVERAGE_REQUIREMENT, "python", "-m", "pytest", "-p", "no:cacheprovider", "-p", "pytest_land"],
-        env=environment,
-    ).returncode
-    if not units_file.is_file():
-        raise LandError(f"pytest ended with status {status} before pytest_land wrote {units_file}")
-    recorded = json.loads(units_file.read_text())
-    units_file.unlink()
-    if not isinstance(recorded, dict):
-        raise LandError(f"{units_file} is not a JSON object")
+    found = adapter.build_units()
     imap = {
         "format": land.MAP_FORMAT,
         "commit": head,
         "created": utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "tools": recorded.get("tools"),
+        "tools": dict(found.tools, language=adapter.name),
         "files": tree_blobs(head),
-        "units": recorded.get("units"),
+        "units": found.units,
     }
     land.map_from_json(imap)
     write_json(out, imap)
-    print(f"land map: {len(imap['files'])} files, {len(recorded.get('units') or {})} test units at {head}; pytest status {status}")
-    return status
+    print(f"land map ({adapter.name}): {len(imap['files'])} files, {len(found.units)} test units at {head}; runner status {found.status}")
+    return found.status
 
 
 def api_get(url: str, token: str) -> bytes:
@@ -303,17 +309,17 @@ def kinds(paths: Sequence[str]) -> Dict[str, str]:
     return found
 
 
-def change_of(path: str, kind: str, old_blob: Optional[str], new_blob: Optional[str]) -> ChangedFile:
+def change_of(adapter: Adapter, path: str, kind: str, old_blob: Optional[str], new_blob: Optional[str]) -> ChangedFile:
     deleted = new_blob is None
     if kind == "other":
-        kind = "source" if path.endswith(".py") else "data"
+        kind = "source" if path.endswith(adapter.source_suffixes) else "data"
     problems: Tuple[str, ...] = ()
     if kind == "source" and old_blob is not None and new_blob is not None:
         before, after = git_blob_text(old_blob), git_blob_text(new_blob)
-        problems = ("is not UTF-8",) if before is None or after is None else land.python_source_problems(before, after)
+        problems = ("is not UTF-8",) if before is None or after is None else adapter.source_problems(before, after)
     elif kind == "test" and new_blob is not None:
         text = git_blob_text(new_blob)
-        problems = ("is not UTF-8",) if text is None else land.python_test_problems(text)
+        problems = ("is not UTF-8",) if text is None else adapter.test_problems(text)
     return ChangedFile(path=path, kind=kind, deleted=deleted, problems=problems)
 
 
@@ -344,10 +350,15 @@ def selection_for(map_dir: Path, head: str) -> Tuple[Selection, Optional[ImpactM
     problem = problem or staleness(imap, head, utc_now())
     if problem is not None:
         return land.full_suite(problem), imap
+    adapter = detect_adapter()
+    if imap.tools.get("language", adapter.name) != adapter.name:
+        return land.full_suite(f"the impact map is of {imap.tools.get('language')}, this project is {adapter.name}"), imap
     paths = land.changed_paths(imap.files, head_files)
     classified = kinds(paths)
-    changes = [change_of(p, classified[p], imap.files.get(p), head_files.get(p)) for p in paths]
-    context = Context(map_problem=None, no_tests=no_tests_patterns(imap), reads_recorded=True, locked=locked, inert=land.INERT)
+    changes = [change_of(adapter, p, classified[p], imap.files.get(p), head_files.get(p)) for p in paths]
+    context = Context(
+        map_problem=None, no_tests=no_tests_patterns(imap), reads_recorded=adapter.reads_recorded, locked=locked, inert=land.INERT
+    )
     return land.select(imap, changes, context), imap
 
 
@@ -439,40 +450,18 @@ def command_shadow(map_dir: Path, head: str, results_dir: Path, out_dir: Path) -
     return 0
 
 
-def node_id(unit: str) -> str:
-    """A kit test ID as pytest's node ID: <file>::<Class> > <test> becomes <file>::<Class>::<test>."""
-    if "::" not in unit:
-        return unit
-    path, rest = unit.split("::", 1)
-    return path + "::" + rest.replace(" > ", "::")
-
-
 def run_selected(selection: Selection) -> int:
-    """Runs the selection the way the project's `make test` runs the suite (the locked integrity plugin and the
-    report log), so results-pytest writes the same normalized results; the full suite is `make test` itself."""
+    """Runs the selection: the full suite is the project's own `make test`; an empty selection (no locked test and
+    nothing affected) runs nothing; anything else goes to the language adapter, which writes the same normalized
+    results `make test` writes."""
     RESULTS.mkdir(parents=True, exist_ok=True)
+    tsv = RESULTS / "test.tsv"
     if selection.full is not None:
         return subprocess.run(["make", "--no-print-directory", "test"]).returncode
-    targets = sorted({node_id(unit) for unit in selection.units} | set(selection.test_files))
-    tsv = RESULTS / "test.tsv"
-    if not targets:
+    if not selection.units and not selection.test_files:
         tsv.write_text("")
         return 0
-    log = RESULTS / "test.reportlog.jsonl"
-    args_file = RESULTS / "land-targets.txt"
-    args_file.write_text("".join(target + "\n" for target in targets))
-    environment = dict(os.environ)
-    support = str(Path(".agent/test-support").resolve())
-    environment["PYTHONPATH"] = support + (os.pathsep + environment["PYTHONPATH"] if environment.get("PYTHONPATH") else "")
-    status = subprocess.run(
-        ["uv", "run", "pytest", "-p", "no:cacheprovider", "-p", "pytest_integrity", f"--report-log={log}", f"@{args_file}"],
-        env=environment,
-    ).returncode
-    converted = subprocess.run([".agent/bin/results-pytest", str(log)], capture_output=True, text=True)
-    if converted.returncode != 0:
-        raise LandError(f"results-pytest failed: {converted.stderr.strip()}")
-    tsv.write_text(converted.stdout)
-    return status
+    return detect_adapter().run_selection(sorted(selection.units), sorted(selection.test_files), tsv)
 
 
 def command_fetch_attestation(run_id: str, head: str, out: Path) -> int:
@@ -528,7 +517,7 @@ def command_run(map_dir: Path, out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "results.tsv").write_text((RESULTS / "test.tsv").read_text())
     selected = "the full suite" if selection.full is not None else f"{len(selection.units)} test(s) and {len(selection.test_files)} test file(s)"
-    print(f"land run: {selected}; pytest status {status}")
+    print(f"land run: {selected}; runner status {status}")
     return status
 
 
@@ -562,8 +551,92 @@ def command_verify(map_dir: Path, archive_path: Path, head: str, out_dir: Path) 
     return 0
 
 
+def recorded_selection(text: str) -> Optional[Selection]:
+    """The selection a land-<lang> check recorded in its output text (land-verify.yml writes the attestation's
+    selection there), or None when the text holds none."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    full, units, files = value.get("full"), value.get("units"), value.get("test_files")
+    if full is not None and not isinstance(full, str):
+        return None
+    if not isinstance(units, list) or not isinstance(files, list):
+        return None
+    return Selection(full=full, units={str(u): () for u in units}, test_files=tuple(str(f) for f in files))
+
+
+def merged_selection(api: str, repository: str, token: str, commit: str, check: str) -> Optional[Selection]:
+    """The selection the land check of the PR that `commit` merged recorded on that PR's head, or None."""
+    pulls = json.loads(api_get(f"{api}/repos/{repository}/commits/{commit}/pulls", token))
+    heads = [str(pr["head"]["sha"]) for pr in pulls if isinstance(pr, dict) and pr.get("merged_at") and isinstance(pr.get("head"), dict)] if isinstance(pulls, list) else []
+    for head in heads:
+        runs = api_json(f"{api}/repos/{repository}/commits/{head}/check-runs?check_name={check}&per_page=100", token).get("check_runs")
+        done = [run for run in (runs if isinstance(runs, list) else []) if isinstance(run, dict) and run.get("status") == "completed"]
+        if done:
+            newest = max(done, key=lambda run: (str(run.get("completed_at")), int(str(run.get("id") or 0))))
+            output = newest.get("output")
+            text = output.get("text") if isinstance(output, dict) else None
+            if isinstance(text, str):
+                return recorded_selection(text)
+    return None
+
+
+def command_misses(default_branch: str, map_file: Path, results_file: Path, out_dir: Path) -> int:
+    """After a red map run on the default branch (land-map.yml): which changes merged since the last green map may
+    have let a now-failing test through (land.misses). Writes misses.json and misses.md; exits 0 when it could
+    judge, whatever it found."""
+    token = os.environ.get("GITHUB_TOKEN", "")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    if not token or not repository:
+        raise LandError("misses needs GITHUB_TOKEN and GITHUB_REPOSITORY (it runs in GitHub Actions)")
+    imap = land.map_from_json(json.loads(map_file.read_text()))
+    results, _ = land.results_from_tsv(results_file.read_text())
+    failing = frozenset(unit for unit, status in results.items() if status in ("failed", "error"))
+    branch = urllib.parse.quote(default_branch, safe="")
+    runs = runs_of(api_json(f"{api}/repos/{repository}/actions/workflows/land-map.yml/runs?branch={branch}&per_page=30", token))
+    previous, _ = newest_map_run(runs, default_branch)
+    since = str(previous.get("head_sha")) if previous is not None else ""
+    head = git("rev-parse", "HEAD").strip()
+    span = f"{since}..{head}" if since else head
+    commits = git("rev-list", "--first-parent", "--max-count=100", span).split()
+    check = "land-" + str(imap.tools.get("language", "python"))
+    merged = [
+        land.MergedChange(
+            commit=commit,
+            changed=frozenset(path for path in git("diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", commit).split("\n") if path),
+            selection=merged_selection(api, repository, token, commit, check),
+        )
+        for commit in commits
+    ]
+    found = land.misses(failing, imap, merged)
+    write_json(out_dir / "misses.json", {
+        "since": since or None,
+        "failing": sorted(failing),
+        "misses": [{"commit": m.commit, "test": m.test, "unknown": m.unknown} for m in found],
+    })
+    lines = [f"### land: the full suite failed on the default branch ({len(failing)} test(s))", ""]
+    sure = [m for m in found if not m.unknown]
+    unsure = [m for m in found if m.unknown]
+    lines.append(f"{len(sure)} miss(es): a merged change left out a test it touched, which now fails.")
+    lines += [f"- `{m.commit[:12]}` left out `{m.test}`" for m in sure]
+    if unsure:
+        lines += ["", f"{len(unsure)} change(s) touched a failing test and have no land record (merged without land's check):"]
+        lines += [f"- `{m.commit[:12]}` and `{m.test}`" for m in unsure]
+    if failing and not found:
+        lines += ["", "No merged change left out a failing test it touched: an interaction between changes, a flaky test, or a dependency the map cannot see."]
+    lines += ["", "Every PR runs the full suite until the map run passes again."]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "misses.md").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    return 0
+
+
 def main(argv: Sequence[str]) -> int:
-    commands = {"map": 1, "fetch-map": 2, "fetch-attestation": 3, "select": 2, "shadow": 4, "run": 2, "verify": 4}
+    commands = {"map": 1, "fetch-map": 2, "fetch-attestation": 3, "select": 2, "shadow": 4, "run": 2, "verify": 4, "misses": 4}
     if len(argv) < 1 or argv[0] not in commands or len(argv) - 1 != commands[argv[0]]:
         print(__doc__, file=sys.stderr)
         return 2
@@ -574,6 +647,8 @@ def main(argv: Sequence[str]) -> int:
             return command_fetch_map(argv[1], Path(argv[2]))
         if argv[0] == "select":
             return command_select(Path(argv[1]), argv[2])
+        if argv[0] == "misses":
+            return command_misses(argv[1], Path(argv[2]), Path(argv[3]), Path(argv[4]))
         if argv[0] == "fetch-attestation":
             return command_fetch_attestation(argv[1], argv[2], Path(argv[3]))
         if argv[0] == "run":
@@ -581,7 +656,7 @@ def main(argv: Sequence[str]) -> int:
         if argv[0] == "verify":
             return command_verify(Path(argv[1]), Path(argv[2]), argv[3], Path(argv[4]))
         return command_shadow(Path(argv[1]), argv[2], Path(argv[3]), Path(argv[4]))
-    except (LandError, land.MapError) as error:
+    except (LandError, AdapterError, land.MapError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 

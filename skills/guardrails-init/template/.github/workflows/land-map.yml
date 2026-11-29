@@ -1,9 +1,10 @@
-# land (docs/land.md): builds the impact map of the DEFAULT branch, the full suite with per-test coverage, on every
+# land (docs/land.md): builds the impact map of the DEFAULT branch, the full suite with per-unit coverage, on every
 # push to it (each merge), nightly and by hand. A red suite fails the run, and land then runs every PR in full until
 # a run passes again. Off unless the repository variable GUARDRAILS_LAND is set. A push to any other branch runs
-# that branch's copy of this file: its job is skipped there, and the workflow is read-only and names no required
+# that branch's copy of this file: its jobs are skipped there, and the workflow is read-only and names no required
 # check. The verifier takes the map only from a successful run of this file on the default branch (path, branch
-# and event checked).
+# and event checked). The language comes from the manifest at the root (.agent/land/adapter.py); each language job
+# sets up its toolchain as the project's checks-<lang>.yml does.
 name: land-map
 on:
   push:
@@ -12,23 +13,157 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+  checks: read
+  pull-requests: read
 concurrency:
   group: land-map-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  land-map:
+  land-map-language:
     if: vars.GUARDRAILS_LAND != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    outputs:
+      language: ${{ steps.language.outputs.language }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: language
+        run: |
+          found=""
+          for pair in pyproject.toml:python package.json:node Cargo.toml:rust Package.swift:swift; do
+            [[ ! -f ${pair%%:*} ]] || found+="${pair#*:} "
+          done
+          read -r -a languages <<<"$found"
+          [[ ${#languages[@]} -eq 1 ]] || { echo "land needs exactly one language manifest at the root, found: ${found:-none}" >&2; exit 1; }
+          echo "language=${languages[0]}" >>"$GITHUB_OUTPUT"
+  land-map-python:
+    needs: land-map-language
+    if: needs.land-map-language.outputs.language == 'python'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: false
       - run: uv sync --locked
       - run: .agent/bin/land map "$RUNNER_TEMP/land-map/map.json"
+      # A red suite: which merged changes may have let a failing test through (land misses), in the summary.
+      - name: Misses
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          make --no-print-directory test || true
+          .agent/bin/land misses "$DEFAULT_BRANCH" "$RUNNER_TEMP/land-map/map.json" .agent/reports/results/test.tsv "$RUNNER_TEMP/land-misses"
+          cat "$RUNNER_TEMP/land-misses/misses.md" >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the impact map
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: land-map
+          path: ${{ runner.temp }}/land-map/map.json
+          if-no-files-found: error
+          retention-days: 30
+  land-map-node:
+    needs: land-map-language
+    if: needs.land-map-language.outputs.language == 'node'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: .agent/bin/land map "$RUNNER_TEMP/land-map/map.json"
+      # A red suite: which merged changes may have let a failing test through (land misses), in the summary.
+      - name: Misses
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          make --no-print-directory test || true
+          .agent/bin/land misses "$DEFAULT_BRANCH" "$RUNNER_TEMP/land-map/map.json" .agent/reports/results/test.tsv "$RUNNER_TEMP/land-misses"
+          cat "$RUNNER_TEMP/land-misses/misses.md" >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the impact map
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: land-map
+          path: ${{ runner.temp }}/land-map/map.json
+          if-no-files-found: error
+          retention-days: 30
+  land-map-rust:
+    needs: land-map-language
+    if: needs.land-map-language.outputs.language == 'rust'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          components: llvm-tools-preview
+      - run: cargo install --locked cargo-llvm-cov --version 0.9.0
+      - run: .agent/bin/land map "$RUNNER_TEMP/land-map/map.json"
+      # A red suite: which merged changes may have let a failing test through (land misses), in the summary.
+      - name: Misses
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          make --no-print-directory test || true
+          .agent/bin/land misses "$DEFAULT_BRANCH" "$RUNNER_TEMP/land-map/map.json" .agent/reports/results/test.tsv "$RUNNER_TEMP/land-misses"
+          cat "$RUNNER_TEMP/land-misses/misses.md" >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the impact map
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: land-map
+          path: ${{ runner.temp }}/land-map/map.json
+          if-no-files-found: error
+          retention-days: 30
+  land-map-swift:
+    needs: land-map-language
+    if: needs.land-map-language.outputs.language == 'swift'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_*.app' | sort -V | tail -n 1)
+          [[ -n $xcode ]] && sudo xcode-select -s "$xcode"
+          swift --version
+      - run: .agent/bin/land map "$RUNNER_TEMP/land-map/map.json"
+      # A red suite: which merged changes may have let a failing test through (land misses), in the summary.
+      - name: Misses
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          make --no-print-directory test || true
+          .agent/bin/land misses "$DEFAULT_BRANCH" "$RUNNER_TEMP/land-map/map.json" .agent/reports/results/test.tsv "$RUNNER_TEMP/land-misses"
+          cat "$RUNNER_TEMP/land-misses/misses.md" >>"$GITHUB_STEP_SUMMARY"
       - name: Upload the impact map
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

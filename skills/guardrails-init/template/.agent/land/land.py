@@ -99,11 +99,20 @@ def select(imap: ImpactMap, changes: Sequence[ChangedFile], context: Context) ->
         if change.problems:
             return full_suite(f"{change.path}: {change.problems[0]}")
         if change.kind == "test":
+            known = any(unit.startswith(change.path + "::") for unit in imap.units) or change.path in users
+            if not known and not context.reads_recorded and not change.deleted:
+                # Without recorded reads nothing says who reads a test-kind file the map does not know (a new test
+                # file, or a fixture read at run time), so every test may.
+                return full_suite(f"{change.path} is a test file unknown to the map, and its reads are not recorded")
             if not change.deleted:
                 test_files.append(change.path)
             for unit in imap.units:
                 if unit.startswith(change.path + "::"):
                     reasons.setdefault(unit, set()).add(f"in changed test file {change.path}")
+            # A test-kind file can hold no tests of its own (a helper or fixture under tests/): the units that executed
+            # or read it depend on it like on any source file.
+            for unit in users.get(change.path, ()):
+                reasons.setdefault(unit, set()).add(f"executed {change.path}")
             continue
         executed_by = users.get(change.path, ())
         if executed_by:
@@ -378,3 +387,42 @@ def verify(
     if skipped_required:
         problems.append(f"{len(skipped_required)} required test(s) were skipped: {', '.join(skipped_required[:10])}")
     return problems
+
+
+@dataclass(frozen=True)
+class MergedChange:
+    """One commit merged to the default branch since the last green map, with the selection its PR's land check
+    recorded (None when no attestation could be read: the PR merged without land, or its record is gone)."""
+
+    commit: str
+    changed: FrozenSet[str]
+    selection: Optional[Selection]
+
+
+@dataclass(frozen=True)
+class Miss:
+    """A merged change whose selection left out a test that now fails, although the change touched that test's
+    files in the newest map. unknown: the change has no readable selection, so it may have missed it."""
+
+    commit: str
+    test: str
+    unknown: bool
+
+
+def misses(failing: FrozenSet[str], imap: ImpactMap, merged: Sequence[MergedChange]) -> List[Miss]:
+    """Which merged changes may have let a now-failing test through (docs/land.md, section 5). A change counts for a
+    failing test when it changed one of the files the newest map ties to that test; it missed it when its
+    selection was not the full suite and left the test (and its test file) out. A test that a change selected and
+    passed, and that fails now, is an interaction between changes or a flaky test, not a miss."""
+    found: List[Miss] = []
+    for test in sorted(failing):
+        files = set(imap.units.get(test, ()))
+        files.add(test.split("::", 1)[0])
+        for change in merged:
+            if not change.changed & files:
+                continue
+            if change.selection is None:
+                found.append(Miss(commit=change.commit, test=test, unknown=True))
+            elif change.selection.full is None and test not in change.selection.units and test.split("::", 1)[0] not in change.selection.test_files:
+                found.append(Miss(commit=change.commit, test=test, unknown=False))
+    return found
