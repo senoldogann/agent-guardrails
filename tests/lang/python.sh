@@ -196,4 +196,89 @@ run_mutation "weak locked suite" src/pkg/discount.py
 expect_mutant "weak locked suite: + 50 -> + 51 survives (unlocked tests do not count)" survived "+ 51"
 rm tests/test_discount_extra.py
 
+# land (docs/land.md): the impact map of a commit, the selection for each kind of change, and the trial-mode report.
+write_correct
+printf '.venv/\n.agent/reports/\n__pycache__/\n.hypothesis/\nmutants/\n.mutation-originals/\n.out\n.setup.log\n.selection\n' >.gitignore
+cat >src/pkg/names.py <<'EOF'
+import json
+from pathlib import Path
+
+GREETING = "hello "
+
+
+def greet(name: str) -> str:
+    return GREETING + name
+
+
+def table() -> dict[str, int]:
+    loaded: dict[str, int] = json.loads((Path(__file__).parent / "table.json").read_text())
+    return loaded
+EOF
+printf '{"a": 1}\n' >src/pkg/table.json
+cat >tests/test_names.py <<'EOF'
+from pkg.names import greet, table
+
+
+def test_greet() -> None:
+    assert greet("x") == "hello x"
+
+
+def test_table() -> None:
+    assert table() == {"a": 1}
+EOF
+commit() { git add -A && git -c user.name=kit -c user.email=kit@example.invalid commit -qm "$1"; }
+commit "land fixture"
+land_base=$(git rev-parse HEAD)
+expect_success "land: map of the full suite" .agent/bin/land map .agent/reports/land/map/map.json
+# Prints a jq view of the selection for HEAD after committing the change the function made, then resets.
+selection_after() {
+  local change=$1 view=$2
+  "$change"
+  commit "$change"
+  (cd "$project" && .agent/bin/land select .agent/reports/land/map HEAD) >"$project/.selection" 2>&1 ||
+    printf '{"error": true}\n' >>"$project/.selection"
+  jq -r "$view" "$project/.selection"
+  git reset -q --hard "$land_base"
+}
+expect_selection() {
+  local name=$1 got=$2 expected=$3
+  if [[ $got == "$expected" ]]; then ok "$name"; else
+    fail "$name (expected: $expected, got: $got)"
+    sed 's/^/       /' "$project/.selection"
+  fi
+}
+units_view='if .full then "full" else (.units | keys | join(",")) end'
+locked=$(cat specs/*/tests.lock | LC_ALL=C sort | paste -sd, -)
+body_change() { perl -pi -e 's/\(subtotal \* percent \+ 50\) \/\/ 100/((subtotal * percent) + 50) \/\/ 100/' src/pkg/discount.py; }
+expect_selection "land: a change inside a function body selects the tests that executed its file, and the locked ones" \
+  "$(selection_after body_change "$units_view")" \
+  "$(printf '%s\n' tests/property/test_discount.py::test_ac1_returns_an_int "$locked" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -)"
+constant_change() { perl -pi -e 's/GREETING = "hello "/GREETING = "hi "/' src/pkg/names.py; }
+expect_selection "land: a module-level change runs the full suite" "$(selection_after constant_change "$units_view")" full
+data_change() { printf '{"a": 2}\n' >src/pkg/table.json; }
+expect_selection "land: a data file a test opened selects that test" \
+  "$(selection_after data_change "$units_view")" \
+  "$(printf '%s\n' tests/test_names.py::test_table "$locked" | tr ',' '\n' | LC_ALL=C sort -u | paste -sd, -)"
+readme_change() { printf 'notes\n' >README.md; }
+expect_selection "land: a README selects only the locked tests" "$(selection_after readme_change "$units_view")" "$locked"
+new_file() { printf 'X = 1\n' >src/pkg/extra.py; }
+expect_selection "land: a new file runs the full suite" "$(selection_after new_file "$units_view")" full
+lockfile_change() { printf '\n' >>uv.lock; }
+expect_selection "land: a lockfile change runs the full suite" "$(selection_after lockfile_change "$units_view")" full
+test_change() { perl -pi -e 's/hello x/hello x/' tests/test_names.py && printf '\n\ndef test_new() -> None:\n    assert True\n' >>tests/test_names.py; }
+expect_selection "land: a changed test file runs whole" "$(selection_after test_change '.test_files | join(",")')" tests/test_names.py
+
+body_change
+commit "land: body change"
+expect_success "land: the full suite on the head" make --no-print-directory test
+expect_success "land: trial-mode report" .agent/bin/land shadow .agent/reports/land/map HEAD .agent/reports/results .agent/reports/land/out
+expect_selection "land: the report counts fewer selected units than the full suite ran, and no miss" \
+  "$(jq -r '"\(.units_selected < .units_total) \(.would_have_missed | length)"' .agent/reports/land/out/shadow.json)" "true 0"
+printf 'tests/test_other.py::test_unit_arithmetic\tfailed\tboom\n' >>.agent/reports/results/test.tsv
+expect_success "land: trial-mode report with a failure outside the selection" \
+  .agent/bin/land shadow .agent/reports/land/map HEAD .agent/reports/results .agent/reports/land/out
+expect_selection "land: the report names the test the selection would have missed" \
+  "$(jq -r '.would_have_missed | join(",")' .agent/reports/land/out/shadow.json)" tests/test_other.py::test_unit_arithmetic
+git reset -q --hard "$land_base"
+
 finish python

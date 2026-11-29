@@ -17,8 +17,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # tests/land.sh runs land's property tests on Python 3.9 with pinned tools through uv.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
       - name: Tool versions
-        run: shellcheck --version && jq --version && python3 --version && make --version | head -1
+        run: shellcheck --version && jq --version && python3 --version && uv --version && make --version | head -1
       - run: make check
       - name: Vendored YAML parser matches its PyYAML release
         run: scripts/check-vendored-pyyaml.sh

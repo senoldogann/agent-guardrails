@@ -225,6 +225,18 @@ A project set up before the kit had the queue takes the update in two PRs: first
 `.github/workflows/agent-guard.yml` (its guard on the default branch does not yet accept the new trigger), then
 `agent-guard.yml` alone.
 
+## Selective test runs (land, trial mode)
+
+Land runs only the tests a change can affect, with the full suite as the fallback whenever coverage cannot tie a
+change to tests. This version supports Python projects in **trial mode**: the full suite still runs and still
+decides every PR, and land reports next to it what it would have selected and which failing test that selection
+would have missed. The design, what it guarantees and what it does not, and the steps to the merge gate are in
+[docs/land.md](docs/land.md).
+
+Turn it on for a repository with `gh variable set GUARDRAILS_LAND --body shadow -R <owner/repo>`. The map is then
+built every night at 03:00 UTC, or on demand with `gh workflow run checks-python.yml -R <owner/repo>`. Turn it off
+with `gh variable delete GUARDRAILS_LAND -R <owner/repo>`.
+
 ## Team notifications (Slack, Microsoft Teams)
 
 The menu bar app tells you; a team channel can hear about the same events for every enforced repository. Each

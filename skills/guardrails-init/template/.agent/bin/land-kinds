@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Usage: land-kinds < paths
+# Prints "<kind>\t<path>" for each repository-relative path on stdin, by the kit's own rules in lib.sh: "test" for a
+# test source (is_test_path), "owned" for any other human-owned path (configuration, manifests, lockfiles, test
+# infrastructure, guardrails; is_human_owned), "other" for the rest. land runs the full suite for "owned" changes.
+set -euo pipefail
+source "$(dirname "$0")/lib.sh"
+while IFS= read -r path; do
+  [[ -n $path ]] || continue
+  if is_test_path "$path"; then
+    printf 'test\t%s\n' "$path"
+  elif is_human_owned "$path"; then
+    printf 'owned\t%s\n' "$path"
+  else
+    printf 'other\t%s\n' "$path"
+  fi
+done
