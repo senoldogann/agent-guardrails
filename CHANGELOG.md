@@ -6,6 +6,17 @@ versions follow [Semantic Versioning](https://semver.org/). A release is cut by 
 
 ## [Unreleased]
 
+### Added
+
+- land, in trial mode for Python projects (docs/land.md). With the repository variable `GUARDRAILS_LAND=shadow`,
+  `checks-python` builds an impact map of the default branch nightly: each test and the repository files it
+  executed or opened. Next to the full suite, which still decides, each PR's run then reports which tests land
+  would have selected for its change, the test time that selection takes, and any failing test it would have left
+  out. Every change that coverage cannot tie to tests selects the full suite: code outside a function body, a
+  new or unknown file, configuration, lockfiles, test infrastructure, guardrail files and code loaded by a
+  computed name. The map comes only from the default branch's own nightly run. The design for making the
+  selection a merge gate, and for the other languages, is in docs/land.md.
+
 ## [0.7.1] - 2026-11-21
 
 ### Fixed

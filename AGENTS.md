@@ -138,8 +138,9 @@ the required checks, the owner's per-HEAD approval); local hooks only catch mist
   owner commands onto PATH; idempotent, moves links over from another kit clone, backs up every hook file
   before changing it). `tests/install.sh` runs it in a throwaway HOME. The state-changing owner commands (`on`, `off`, `approve`,
   `approve-head`) refuse to run from a clone with local changes or not at its origin's main.
-- Check: `make check` (= shellcheck + the offline tests in `tests/`). The security scanners themselves run only
-  in CI (Linux x86_64); validate workflow edits with `actionlint`.
+- Check: `make check` (= shellcheck + the offline tests in `tests/`). It needs `uv`: `tests/land.sh` runs land's
+  property tests on Python 3.9 with pinned pytest and Hypothesis (downloaded on the first run). The security scanners
+  themselves run only in CI (Linux x86_64); validate workflow edits with `actionlint`.
 - Language adapters: `make test-lang` (slow; real mini projects per language). `tests/lang/run.sh <lang>` fails when
   a tool of that language is missing; without arguments it skips such languages. CI runs one job per language in
   `.github/workflows/language-adapters.yml` on PRs and pushes to main that touch `skills/guardrails-init/`,

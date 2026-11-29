@@ -1,8 +1,57 @@
 # Land: selective, attested test runs
 
-**Status: design draft for the owner's decision; nothing is implemented yet.** Each decision lists the
-recommended option first, with its reason. An independent red-team review shaped this version (see "Review
-outcome"). Once the owner decides, this file becomes the reference for how land works.
+**Status: the owner accepted this design. Step 1, Python in trial mode, is implemented; the merge gate is not
+yet.** Each decision lists the recommended option first, with its reason, and an independent red-team review
+shaped them (see "Review outcome").
+
+## Step 1: Python in trial mode
+
+In trial mode land **decides nothing**. The full suite still runs and still decides every PR. Next to it, land
+reports what it would have selected, and which failing tests that selection would have left out. Its use is to
+measure land on real work before it gates a merge.
+
+What is implemented:
+
+- **`.agent/land/land.py`** is the pure core: the map, the changed files, the reading of a changed Python file
+  (rules 5 to 7) and the selection. It is property-tested with Hypothesis in the kit's `make check`.
+- **`.agent/land/pytest_land.py`** builds the Python map. It records coverage contexts from each test's setup to
+  its teardown, plus the repository files a test opens (an `open` audit hook).
+- **`.agent/bin/land`** provides `map`, `fetch-map`, `select` and `shadow`.
+  - `.agent/bin/land-kinds` classifies changed paths with the kit's own `is_human_owned` and `is_test_path`.
+  - `fetch-map` takes the map only from the newest successful map run of the default branch.
+  - It reads that run's artifact in memory, and accepts it only if it holds one regular `map.json`.
+- **`checks-python.yml`** has two additions:
+  - **the `land-map` job** builds the map on the default branch, nightly at 03:00 UTC and by hand;
+  - **a trial-mode step after `make ci`** writes the report to the job summary and to a `land-shadow`
+    artifact. Its failure never fails the job (`continue-on-error`).
+
+**Turning trial mode on and off.** Land is off unless the repository variable `GUARDRAILS_LAND` is set; the PR
+cannot change it, and the agent's App cannot set it:
+
+```sh
+gh variable set GUARDRAILS_LAND --body shadow -R <owner/repo>   # map nightly, report on every PR
+gh workflow run checks-python.yml -R <owner/repo>               # first map now, instead of waiting for 03:00
+gh variable delete GUARDRAILS_LAND -R <owner/repo>              # off
+```
+
+The project also needs the kit files of this version: `.agent/land/`, `.agent/bin/land*` and
+`checks-python.yml`.
+
+**How step 1 differs from the design below:**
+- The map is built by a job in `checks-python.yml` rather than a separate `land-map.yml`. The kit's set of
+  workflow files, which `guardrails on`, the drift check and `off` all know, stays as it is.
+- `fetch-map`, `select` and `shadow` run from the PR's own copy of the kit, as the language checks do today. That
+  is acceptable while land only reports. The trusted verifier (`land-verify`, `ci-guard-land`, the
+  `land-<lang>` checks) comes with the gate.
+- The opt-in is a repository variable. `guardrails on --land` comes with the gate.
+- There is no push trigger. A push run's skipped `checks-python` job would report a passing required check on a
+  PR's head.
+
+**Not yet implemented:**
+- the gate (sections 3 and 4);
+- the nightly miss report and its inbox alarm (section 5);
+- TS/JS, Rust and Swift;
+- the measurement table (section 6), which trial mode collects the data for.
 
 ## Goal
 
