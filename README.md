@@ -231,13 +231,13 @@ A project set up before the kit had the queue takes the update in two PRs: first
 ## Selective test runs (land)
 
 Land runs only the tests a change can affect, with the full suite as the fallback whenever coverage cannot tie a
-change to tests. This version supports Python projects in two modes, which the repository variable
-`GUARDRAILS_LAND` switches. A PR cannot change that variable, and the agent's App cannot set it.
+change to tests. It supports Python, TypeScript/JavaScript, Rust and Swift packages, in two modes, which the
+repository variable `GUARDRAILS_LAND` switches. A PR cannot change that variable, and the agent's App cannot set it.
 
 - **`shadow`** is trial mode. The full suite still decides every PR, and land reports next to it what it would
   have selected and any failing test that selection would have missed.
 - **`gate`** runs only the selection. The default branch's `land-verify.yml` recomputes the selection and checks
-  the run's results against it. `guardrails on` then requires its check, `land-python`.
+  the run's results against it. `guardrails on` then requires its check, `land-<lang>`.
 
 How land works, what it guarantees, what it does not, and how to turn it on and off is in [docs/land.md](docs/land.md).
 

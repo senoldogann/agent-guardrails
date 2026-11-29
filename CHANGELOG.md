@@ -8,6 +8,19 @@ versions follow [Semantic Versioning](https://semver.org/). A release is cut by 
 
 ### Added
 
+- land for TypeScript/JavaScript, Rust and Swift packages, next to Python (docs/land.md). Each language is an
+  adapter picked by the manifest at the root:
+  - Vitest V8 coverage per test file, with function bodies read by the project's own TypeScript;
+  - cargo-llvm-cov per test, with a scanner for `fn` bodies;
+  - Swift per test target, with a scanner for function bodies.
+
+  `land-map.yml` builds the map with each language's toolchain, `land-verify.yml` judges every `checks-<lang>`
+  run and reports `land-<lang>`, and gate mode requires that check.
+- land's miss report: a red map run on the default branch lists the merged changes whose recorded selection left
+  out a failing test they touched, and those without a record. The inbox raises an alarm while it is red.
+- land runs the full suite when the map does not know a changed test-kind file and the language does not record
+  file reads, and selects the users of a changed test helper.
+
 - land's gate mode for Python projects (docs/land.md). With `GUARDRAILS_LAND=gate`, a PR's checks run only the
   tests its change can affect, and upload what ran as an attestation. `land-verify.yml` runs from the default
   branch on each checks run. It recomputes the selection with the default branch's code and map, and refuses:
