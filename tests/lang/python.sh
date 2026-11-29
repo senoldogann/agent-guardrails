@@ -279,6 +279,44 @@ expect_success "land: trial-mode report with a failure outside the selection" \
   .agent/bin/land shadow .agent/reports/land/map HEAD .agent/reports/results .agent/reports/land/out
 expect_selection "land: the report names the test the selection would have missed" \
   "$(jq -r '.would_have_missed | join(",")' .agent/reports/land/out/shadow.json)" tests/test_other.py::test_unit_arithmetic
+
+# Gate mode: `land run` runs only the selection and writes the attestation; `land verify` (the default branch's
+# verifier) recomputes the selection and judges the run's artifact. An honest run passes; a narrowed selection, a
+# missing result, another head or an artifact with an extra file fails.
+rm -rf .agent/reports/results .agent/reports/land/gate
+expect_success "land: gate run of the selection" .agent/bin/land run .agent/reports/land/map .agent/reports/land/gate/out
+expect_selection "land: the gate run ran the selection, not the full suite" \
+  "$(wc -l <.agent/reports/results/test.tsv | tr -d ' ') $(jq -r '.selection.full' .agent/reports/land/gate/out/attestation.json)" \
+  "$(jq -r '.selection.units | length' .agent/reports/land/gate/out/attestation.json) null"
+gate_zip() { # <dir> <zip>: the artifact as upload-artifact stores it, the files at the archive's root
+  (cd "$1" && rm -f "$2" && python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); [z.write(name) for name in sys.argv[2:]]' "$2" attestation.json results.tsv "${@:3}")
+}
+verdict() { # <zip> <head>: the verifier's conclusion and first problem
+  .agent/bin/land verify .agent/reports/land/map "$1" "$2" .agent/reports/land/gate/verdict >/dev/null 2>&1
+  jq -r '"\(.conclusion) \(.problems[0] // "")"' .agent/reports/land/gate/verdict/verdict.json
+}
+gate_dir="$project/.agent/reports/land/gate"
+head_sha=$(git rev-parse HEAD)
+gate_zip "$gate_dir/out" "$gate_dir/honest.zip"
+expect_selection "land: the verifier accepts an honest run" "$(verdict "$gate_dir/honest.zip" "$head_sha")" "success "
+cp -R "$gate_dir/out" "$gate_dir/narrow"
+first_unit=$(jq -r '.selection.units | keys | map(select(startswith("tests/property/test_discount.py"))) | .[0]' "$gate_dir/out/attestation.json")
+jq --arg unit "$first_unit" 'del(.selection.units[$unit])' "$gate_dir/out/attestation.json" >"$gate_dir/narrow/attestation.json"
+grep -vF "$first_unit" "$gate_dir/out/results.tsv" >"$gate_dir/narrow/results.tsv" || true
+gate_zip "$gate_dir/narrow" "$gate_dir/narrow.zip"
+expect_selection "land: the verifier refuses a narrowed selection" \
+  "$(verdict "$gate_dir/narrow.zip" "$head_sha" | cut -d' ' -f1-7)" "failure the run's selection leaves out 1"
+cp -R "$gate_dir/out" "$gate_dir/missing"
+grep -vF "$first_unit" "$gate_dir/out/results.tsv" >"$gate_dir/missing/results.tsv" || true
+gate_zip "$gate_dir/missing" "$gate_dir/missing.zip"
+expect_selection "land: the verifier refuses a run missing a result" \
+  "$(verdict "$gate_dir/missing.zip" "$head_sha" | cut -d' ' -f1-3)" "failure 1 required"
+expect_selection "land: the verifier refuses an attestation of another head" \
+  "$(verdict "$gate_dir/honest.zip" "$land_base" | cut -d' ' -f1-5)" "failure the attestation is for"
+printf 'x\n' >"$gate_dir/out/extra.txt"
+gate_zip "$gate_dir/out" "$gate_dir/extra.zip" extra.txt
+expect_selection "land: the verifier refuses an artifact with another file" \
+  "$(verdict "$gate_dir/extra.zip" "$head_sha" | cut -d' ' -f1-7)" "failure the run's land-attestation cannot be read:"
 git reset -q --hard "$land_base"
 
 finish python
