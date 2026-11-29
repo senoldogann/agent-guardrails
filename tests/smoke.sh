@@ -331,7 +331,7 @@ for lang in ts py rs swift; do
 done
 # The kit's Python runs on the project's interpreter (the pytest plugin, 3.9 and newer) or the owner's (the workflow
 # check, 3.8 and newer). CI's newer Python would accept newer syntax, so each file is parsed with its oldest grammar.
-for check in "test-support/pytest_integrity.py 9" "workflow/check.py 8" "land/land.py 9" "land/cli.py 9" "land/pytest_land.py 9"; do
+for check in "test-support/pytest_integrity.py 9" "workflow/check.py 8" "land/land.py 9" "land/cli.py 9" "land/pytest_land.py 9" "land/adapter.py 9" "land/lang_python.py 9"; do
   read -r file minor <<<"$check"
   expect_success "the kit's $file parses as Python 3.$minor" python3 -I -c \
     'import ast, sys; ast.parse(open(sys.argv[1]).read(), feature_version=(3, int(sys.argv[2])))' ".agent/$file" "$minor"

@@ -44,9 +44,13 @@ from pathlib import Path
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 import land
+from adapter import Adapter, AdapterError
 from land import ChangedFile, Context, ImpactMap, Selection
+from lang_python import ADAPTER as PYTHON
 
-COVERAGE_REQUIREMENT = "coverage==7.10.7"
+# The language adapters (adapter.py), one per checks-<lang> workflow land supports.
+ADAPTERS: Tuple[Adapter, ...] = (PYTHON,)
+
 MAP_WORKFLOW = ".github/workflows/land-map.yml"
 MAP_ARTIFACT = "land-map"
 MAP_EVENTS = ("push", "schedule", "workflow_dispatch")
@@ -60,6 +64,16 @@ MAX_MAP_BYTES = 32 * 1024 * 1024
 NO_TESTS_FILE = ".github/land-no-tests"
 DEFAULT_NO_TESTS = ("*.md", "docs/*", "LICENSE", "LICENSE.*", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.svg")
 KINDS_SCRIPT = ".agent/bin/land-kinds"
+
+
+def detect_adapter() -> Adapter:
+    """The language adapter of the project at the current directory, by its manifest at the root. A repository with
+    the manifests of several languages is refused: one map cannot serve two test runners."""
+    found = [adapter for adapter in ADAPTERS if Path(adapter.manifest).is_file()]
+    if len(found) != 1:
+        names = ", ".join(adapter.manifest for adapter in ADAPTERS)
+        raise LandError(f"land needs exactly one of {names} at the repository root, found {len(found)}")
+    return found[0]
 
 
 class LandError(Exception):
@@ -109,34 +123,21 @@ def write_json(path: Path, value: Mapping[str, object]) -> None:
 def command_map(out: Path) -> int:
     if git("status", "--porcelain").strip():
         raise LandError("the working tree must be clean: the map describes HEAD")
+    adapter = detect_adapter()
     head = git("rev-parse", "HEAD").strip()
-    units_file = out.with_suffix(".units.json")
-    environment = dict(os.environ)
-    environment["LAND_UNITS_OUT"] = str(units_file.resolve())
-    environment["PYTHONPATH"] = str(Path(".agent/land").resolve()) + os.pathsep + environment.get("PYTHONPATH", "")
-    units_file.parent.mkdir(parents=True, exist_ok=True)
-    status = subprocess.run(
-        ["uv", "run", "--with", COVERAGE_REQUIREMENT, "python", "-m", "pytest", "-p", "no:cacheprovider", "-p", "pytest_land"],
-        env=environment,
-    ).returncode
-    if not units_file.is_file():
-        raise LandError(f"pytest ended with status {status} before pytest_land wrote {units_file}")
-    recorded = json.loads(units_file.read_text())
-    units_file.unlink()
-    if not isinstance(recorded, dict):
-        raise LandError(f"{units_file} is not a JSON object")
+    found = adapter.build_units()
     imap = {
         "format": land.MAP_FORMAT,
         "commit": head,
         "created": utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "tools": recorded.get("tools"),
+        "tools": dict(found.tools, language=adapter.name),
         "files": tree_blobs(head),
-        "units": recorded.get("units"),
+        "units": found.units,
     }
     land.map_from_json(imap)
     write_json(out, imap)
-    print(f"land map: {len(imap['files'])} files, {len(recorded.get('units') or {})} test units at {head}; pytest status {status}")
-    return status
+    print(f"land map ({adapter.name}): {len(imap['files'])} files, {len(found.units)} test units at {head}; runner status {found.status}")
+    return found.status
 
 
 def api_get(url: str, token: str) -> bytes:
@@ -303,17 +304,17 @@ def kinds(paths: Sequence[str]) -> Dict[str, str]:
     return found
 
 
-def change_of(path: str, kind: str, old_blob: Optional[str], new_blob: Optional[str]) -> ChangedFile:
+def change_of(adapter: Adapter, path: str, kind: str, old_blob: Optional[str], new_blob: Optional[str]) -> ChangedFile:
     deleted = new_blob is None
     if kind == "other":
-        kind = "source" if path.endswith(".py") else "data"
+        kind = "source" if path.endswith(adapter.source_suffixes) else "data"
     problems: Tuple[str, ...] = ()
     if kind == "source" and old_blob is not None and new_blob is not None:
         before, after = git_blob_text(old_blob), git_blob_text(new_blob)
-        problems = ("is not UTF-8",) if before is None or after is None else land.python_source_problems(before, after)
+        problems = ("is not UTF-8",) if before is None or after is None else adapter.source_problems(before, after)
     elif kind == "test" and new_blob is not None:
         text = git_blob_text(new_blob)
-        problems = ("is not UTF-8",) if text is None else land.python_test_problems(text)
+        problems = ("is not UTF-8",) if text is None else adapter.test_problems(text)
     return ChangedFile(path=path, kind=kind, deleted=deleted, problems=problems)
 
 
@@ -344,10 +345,15 @@ def selection_for(map_dir: Path, head: str) -> Tuple[Selection, Optional[ImpactM
     problem = problem or staleness(imap, head, utc_now())
     if problem is not None:
         return land.full_suite(problem), imap
+    adapter = detect_adapter()
+    if imap.tools.get("language", adapter.name) != adapter.name:
+        return land.full_suite(f"the impact map is of {imap.tools.get('language')}, this project is {adapter.name}"), imap
     paths = land.changed_paths(imap.files, head_files)
     classified = kinds(paths)
-    changes = [change_of(p, classified[p], imap.files.get(p), head_files.get(p)) for p in paths]
-    context = Context(map_problem=None, no_tests=no_tests_patterns(imap), reads_recorded=True, locked=locked, inert=land.INERT)
+    changes = [change_of(adapter, p, classified[p], imap.files.get(p), head_files.get(p)) for p in paths]
+    context = Context(
+        map_problem=None, no_tests=no_tests_patterns(imap), reads_recorded=adapter.reads_recorded, locked=locked, inert=land.INERT
+    )
     return land.select(imap, changes, context), imap
 
 
@@ -439,40 +445,18 @@ def command_shadow(map_dir: Path, head: str, results_dir: Path, out_dir: Path) -
     return 0
 
 
-def node_id(unit: str) -> str:
-    """A kit test ID as pytest's node ID: <file>::<Class> > <test> becomes <file>::<Class>::<test>."""
-    if "::" not in unit:
-        return unit
-    path, rest = unit.split("::", 1)
-    return path + "::" + rest.replace(" > ", "::")
-
-
 def run_selected(selection: Selection) -> int:
-    """Runs the selection the way the project's `make test` runs the suite (the locked integrity plugin and the
-    report log), so results-pytest writes the same normalized results; the full suite is `make test` itself."""
+    """Runs the selection: the full suite is the project's own `make test`; an empty selection (no locked test and
+    nothing affected) runs nothing; anything else goes to the language adapter, which writes the same normalized
+    results `make test` writes."""
     RESULTS.mkdir(parents=True, exist_ok=True)
+    tsv = RESULTS / "test.tsv"
     if selection.full is not None:
         return subprocess.run(["make", "--no-print-directory", "test"]).returncode
-    targets = sorted({node_id(unit) for unit in selection.units} | set(selection.test_files))
-    tsv = RESULTS / "test.tsv"
-    if not targets:
+    if not selection.units and not selection.test_files:
         tsv.write_text("")
         return 0
-    log = RESULTS / "test.reportlog.jsonl"
-    args_file = RESULTS / "land-targets.txt"
-    args_file.write_text("".join(target + "\n" for target in targets))
-    environment = dict(os.environ)
-    support = str(Path(".agent/test-support").resolve())
-    environment["PYTHONPATH"] = support + (os.pathsep + environment["PYTHONPATH"] if environment.get("PYTHONPATH") else "")
-    status = subprocess.run(
-        ["uv", "run", "pytest", "-p", "no:cacheprovider", "-p", "pytest_integrity", f"--report-log={log}", f"@{args_file}"],
-        env=environment,
-    ).returncode
-    converted = subprocess.run([".agent/bin/results-pytest", str(log)], capture_output=True, text=True)
-    if converted.returncode != 0:
-        raise LandError(f"results-pytest failed: {converted.stderr.strip()}")
-    tsv.write_text(converted.stdout)
-    return status
+    return detect_adapter().run_selection(sorted(selection.units), sorted(selection.test_files), tsv)
 
 
 def command_fetch_attestation(run_id: str, head: str, out: Path) -> int:
@@ -581,7 +565,7 @@ def main(argv: Sequence[str]) -> int:
         if argv[0] == "verify":
             return command_verify(Path(argv[1]), Path(argv[2]), argv[3], Path(argv[4]))
         return command_shadow(Path(argv[1]), argv[2], Path(argv[3]), Path(argv[4]))
-    except (LandError, land.MapError) as error:
+    except (LandError, AdapterError, land.MapError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 

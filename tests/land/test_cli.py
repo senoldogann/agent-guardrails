@@ -10,6 +10,7 @@ from typing import Dict, List, Tuple
 import pytest
 
 import cli
+import lang_python
 
 BRANCH = "main"
 
@@ -114,4 +115,4 @@ def test_the_attestation_artifact_holds_exactly_its_two_files() -> None:
 
 
 def test_kit_test_ids_become_pytest_node_ids() -> None:
-    assert cli.node_id("tests/test_a.py::TestCart > test_total[1-2]") == "tests/test_a.py::TestCart::test_total[1-2]"
+    assert lang_python.node_id("tests/test_a.py::TestCart > test_total[1-2]") == "tests/test_a.py::TestCart::test_total[1-2]"
