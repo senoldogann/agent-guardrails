@@ -70,7 +70,7 @@ while IFS= read -r workflow; do
   content=$(gh api "repos/$repo/contents/$(contents_api_path "$workflow")?ref=$sha" --jq .content) ||
     die "cannot read $workflow at $sha; nothing approved"
   decoded=$(base64 --decode <<<"$content") || die "cannot decode $workflow at $sha; nothing approved"
-  problems=$(workflow_token_problems <<<"$decoded") || die "cannot check $workflow at $sha; nothing approved"
+  problems=$(workflow_token_problems "$workflow" <<<"$decoded") || die "cannot check $workflow at $sha; nothing approved"
   [[ -z $problems ]] ||
     die "$workflow could let its token write checks or statuses (could fake a required check); refuse to approve:
 $problems"

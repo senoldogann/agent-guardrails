@@ -37,7 +37,7 @@ kit_drift() {
     printf 'differs or missing: .claude/settings.json\n'
   cmp -s "$template/.cursor/hooks.json" "$dir/.cursor/hooks.json" ||
     printf 'differs or missing: .cursor/hooks.json\n'
-  for name in agent-guard.yml security.yml agent-notify.yml; do
+  for name in agent-guard.yml security.yml agent-notify.yml land-map.yml land-verify.yml; do
     cmp -s "$template/.github/workflows/$name" "$dir/.github/workflows/$name" ||
       printf 'differs or missing: .github/workflows/%s\n' "$name"
   done
@@ -85,9 +85,10 @@ kit_local_changes() {
 # so fake a required check or an approval): `checks` or `statuses` at write, `write-all`, a permission GitHub
 # does not define, or YAML the check cannot read. Nothing printed means none. It runs the template's
 # .agent/workflow/check.py, the same file ci-guard runs, so the owner's side and CI cannot disagree; it dies
-# when that check cannot run.
+# when that check cannot run. Argument: the workflow's repository path (land-verify.yml's report job may write
+# checks only at its own path, see check.py's land_verify_report_job).
 workflow_token_problems() {
-  python3 -I -S -B "$template/.agent/workflow/check.py" token-problems ||
+  python3 -I -S -B "$template/.agent/workflow/check.py" token-problems "$1" ||
     die "could not check a workflow: $template/.agent/workflow/check.py needs python3 3.8 or newer"
 }
 
@@ -108,7 +109,7 @@ require_no_status_rights() {
   while IFS= read -r -d '' workflow; do
     [[ -f $workflow ]] || continue
     is_workflow_file "$workflow" || continue
-    problems=$(workflow_token_problems <"$workflow")
+    problems=$(workflow_token_problems "${workflow#"$dir"/}" <"$workflow")
     [[ -z $problems ]] ||
       die "${workflow#"$dir"/} could let its token write checks or statuses (could fake an approval); fix that first:
 $problems"
@@ -337,7 +338,8 @@ remove_kit_files() {
   # place without an error. This runs in $(...), so only this subshell loses them.
   unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
   unstage_paths "$dir" .agent .github/workflows/agent-guard.yml .github/workflows/security.yml \
-    .github/security-ignore .github/workflows/agent-notify.yml
+    .github/security-ignore .github/workflows/agent-notify.yml .github/workflows/land-map.yml \
+    .github/workflows/land-verify.yml
   # The checks-<lang> workflows: removed when they are the kit's, kept and noted otherwise. A name git has to quote
   # names no kit workflow, so it is kept.
   entries=$(git -C "$dir" ls-files -s -- ':(glob).github/workflows/checks-*.yml') ||

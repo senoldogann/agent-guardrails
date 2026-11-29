@@ -100,7 +100,7 @@ guard_workflows() {
   # look like workflow paths and escape the check.
   while IFS= read -r -d '' path; do
     is_workflow_path "$path" || continue
-    guard_workflow_check "$head" "$path" token-problems
+    guard_workflow_check "$head" "$path" token-problems "$path"
   done < <(git ls-tree -r -z --name-only "$head" -- .github/workflows)
 }
 

@@ -220,7 +220,7 @@ src/index.ts"
 echo "workflow_token_problems"
 # The owner's side runs the same check.py as ci-guard. Every spelling YAML gives a grant is refused, and so is
 # YAML the check does not read; read access, comments and look-alike keys are not.
-token_problems() { printf 'on: pull_request\n%b\n' "$1" | workflow_token_problems; }
+token_problems() { printf 'on: pull_request\n%b\n' "$1" | workflow_token_problems .github/workflows/x.yml; }
 while IFS= read -r spelling; do
   if [[ -n $(token_problems "$spelling") ]]; then ok; else fail "missed a grant: $spelling"; fi
 done <<'EOF'
@@ -255,8 +255,34 @@ permissions:\n  contents: read\n  # statuses: write
 jobs:\n  checks:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run write-docs
 EOF
 for workflow in "$template"/.github/workflows/*.yml "$template"/ci/*.yml; do
-  expect_eq "the kit's ${workflow##*/} passes" "$(workflow_token_problems <"$workflow")" ""
+  expect_eq "the kit's ${workflow##*/} passes" "$(workflow_token_problems ".github/workflows/${workflow##*/}" <"$workflow")" ""
 done
+# land-verify.yml's report job may write checks (docs/land.md), and only in exactly the shape that keeps PR code away
+# from its token: at its own path, triggered only by workflow_run of checks-python, with no checkout in that job.
+verify_yml="$template/.github/workflows/land-verify.yml"
+expect_eq "land-verify.yml writes checks only at its own path" \
+  "$(workflow_token_problems .github/workflows/other.yml <"$verify_yml" | grep -c 'write checks')" 1
+for variant in \
+  's/    types: \[completed\]/    types: [completed]\n  pull_request:/' \
+  's/    workflows: \[checks-python\]/    workflows: [checks-python, other]/' \
+  's/      checks: write/      checks: write\n      contents: write/' \
+  's/      - name: Report land-python on the PR head/      - uses: actions\/checkout@v7\n      - name: Report land-python on the PR head/' \
+  's/^  contents: read$/  contents: write/'; do
+  problems=$(perl -pe "$variant" "$verify_yml" | workflow_token_problems .github/workflows/land-verify.yml)
+  if [[ $problems == *"write checks"* ]]; then ok; else fail "land-verify.yml variant kept its checks grant: $variant"; fi
+done
+# land's check names are reserved like the other required checks: a PR's workflow with a job named land-<lang> could
+# report a fake land check; land-map.yml may define its own job, land-verify.yml its exact shape (a changed workflow).
+changed_check() { python3 -I -S -B "$template/.agent/workflow/check.py" changed-problems "$1"; }
+fake_land='on: pull_request\njobs:\n  land-python:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n'
+expect_eq "a job named land-python outside land's files is refused" \
+  "$(printf "$fake_land" | changed_check .github/workflows/x.yml | grep -c 'belongs to a required check')" 1
+expect_eq "land-map.yml may define its land-map job" \
+  "$(changed_check .github/workflows/land-map.yml <"$template/.github/workflows/land-map.yml")" ""
+expect_eq "land-map.yml's job elsewhere is refused" \
+  "$(changed_check .github/workflows/x.yml <"$template/.github/workflows/land-map.yml" | grep -c 'belongs to a required check')" 1
+expect_eq "land-verify.yml as the kit ships it is accepted when a PR adds it" \
+  "$(changed_check .github/workflows/land-verify.yml <"$template/.github/workflows/land-verify.yml")" ""
 # A bootstrap checkout's workflows are all checked, dot-named ones included.
 checkout="$work/status-rights"
 mkdir -p "$checkout/.github/workflows"
