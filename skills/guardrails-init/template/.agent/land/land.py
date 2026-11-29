@@ -99,6 +99,11 @@ def select(imap: ImpactMap, changes: Sequence[ChangedFile], context: Context) ->
         if change.problems:
             return full_suite(f"{change.path}: {change.problems[0]}")
         if change.kind == "test":
+            known = any(unit.startswith(change.path + "::") for unit in imap.units) or change.path in users
+            if not known and not context.reads_recorded and not change.deleted:
+                # Without recorded reads nothing says who reads a test-kind file the map does not know (a new test
+                # file, or a fixture read at run time), so every test may.
+                return full_suite(f"{change.path} is a test file unknown to the map, and its reads are not recorded")
             if not change.deleted:
                 test_files.append(change.path)
             for unit in imap.units:
