@@ -349,9 +349,20 @@ on_command() {
 # Arguments: owner/repo, checkout of the default branch, "true" or "false", "review" or "status", the command that
 # runs this again (on_command).
 enforce() {
-  local repo=$1 dir=$2 queue=$3 planned=$4 again=$5 jobs checks mode now=status branch review halfway settled
+  local repo=$1 dir=$2 queue=$3 planned=$4 again=$5 jobs checks mode now=status branch review halfway settled land lands
   jobs=$(check_jobs "$dir")
   [[ -n $jobs ]] || die "no checks-<lang> job found in .github/workflows/checks-*.yml"
+  # land in gate mode (the repository variable GUARDRAILS_LAND=gate, docs/land.md): land-verify.yml reports
+  # land-<lang>, so the ruleset requires it. Without the land workflows on the default branch that check would never
+  # come and nothing could merge.
+  land=$(land_mode "$repo") || exit 1
+  if [[ $land == gate ]]; then
+    lands=$(land_checks "$jobs")
+    [[ -n $lands ]] || die "GUARDRAILS_LAND is gate on $repo, but land supports none of its languages ($(tr '\n' ' ' <<<"$jobs")); delete the variable (gh variable delete GUARDRAILS_LAND -R $repo) and run again; nothing changed"
+    [[ -f $dir/.github/workflows/land-verify.yml && -f $dir/.github/workflows/land-map.yml ]] ||
+      die "GUARDRAILS_LAND is gate on $repo, but its default branch has no land-verify.yml and land-map.yml yet; merge the kit update first (README, \"Updating a project's kit files\"); nothing changed"
+    jobs+=$'\n'"$lands"
+  fi
   # ci-guard keeps PR workflows from defining jobs with these names.
   checks=$(pinned_checks "$jobs")
   if review_mode_ready "$repo" "$dir"; then now=review; fi
@@ -415,6 +426,7 @@ enforce() {
   gh repo edit "$repo" --add-topic "$topic" >/dev/null
   stop_note=""
   printf 'on: %s (%s; required checks: guard security %s)\n' "$repo" "$mode" "$(tr '\n' ' ' <<<"$jobs")"
+  [[ $land != gate ]] || printf 'land: gate mode, each PR runs only the tests its change can affect (docs/land.md)\n'
 }
 
 # Arguments: PR link, merge queue choice (on, off or keep; see merge_queue_wanted), --status-mode given ("true" or
@@ -675,19 +687,20 @@ bootstrap_items() {
 }
 
 # Prints the live rulesets of a repository as {branch, review, tag} (null when missing) for ruleset_problems,
-# with mergeQueue: whether the owner turned the merge queue on for it (this Mac's list), and defaultBranch: the
-# branch the rulesets must cover. Dies when GitHub cannot be read.
+# with mergeQueue: whether the owner turned the merge queue on for it (this Mac's list), defaultBranch: the
+# branch the rulesets must cover, and land: the repository variable GUARDRAILS_LAND. Dies when GitHub cannot be read.
 live_rulesets() {
-  local branch review tag default_branch queue=false
+  local branch review tag default_branch queue=false land
   branch=$(ruleset_by_name "$1" "$ruleset_name") || exit 1
   review=$(ruleset_by_name "$1" "$review_ruleset_name") || exit 1
   tag=$(ruleset_by_name "$1" "$tag_ruleset_name") || exit 1
   default_branch=$(gh api "repos/$1" --jq .default_branch) || die "cannot read the default branch of $1"
   [[ -n $default_branch ]] || die "GitHub returned no default branch for $1"
   if queue_listed "$1"; then queue=true; fi
+  land=$(land_mode "$1") || exit 1
   jq -n -c --argjson branch "${branch:-null}" --argjson review "${review:-null}" --argjson tag "${tag:-null}" \
-    --argjson queue "$queue" --arg default_branch "$default_branch" \
-    '{branch: $branch, review: $review, tag: $tag, mergeQueue: $queue, defaultBranch: $default_branch}'
+    --argjson queue "$queue" --arg default_branch "$default_branch" --arg land "$land" \
+    '{branch: $branch, review: $review, tag: $tag, mergeQueue: $queue, defaultBranch: $default_branch, land: $land}'
 }
 
 # Prints the inbox items of one enforced repository: its "repo" line, its ruleset alarms and notes, and its PRs.

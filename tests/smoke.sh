@@ -546,6 +546,8 @@ cp "$kit"/skills/guardrails-init/template/ci/checks-*.yml .github/workflows/
 cp "$kit/skills/guardrails-init/template/.github/workflows/agent-guard.yml" .github/workflows/
 cp "$kit/skills/guardrails-init/template/.github/workflows/security.yml" .github/workflows/
 cp "$kit/skills/guardrails-init/template/.github/workflows/agent-notify.yml" .github/workflows/
+cp "$kit/skills/guardrails-init/template/.github/workflows/land-map.yml" .github/workflows/
+cp "$kit/skills/guardrails-init/template/.github/workflows/land-verify.yml" .github/workflows/
 git add -A
 git commit -qm kit
 expect_success "the kit's own workflows pass" ci_guard chore/kit-checks chore/kit-checks main

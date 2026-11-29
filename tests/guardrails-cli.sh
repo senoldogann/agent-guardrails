@@ -27,7 +27,8 @@ new_project() {
   cp "$template/.claude/settings.json" "$dir/.claude/settings.json"
   cp "$template/.cursor/hooks.json" "$dir/.cursor/hooks.json"
   cp "$template/.github/workflows/agent-guard.yml" "$template/.github/workflows/security.yml" "$dir/.github/workflows/"
-  cp "$template/.github/workflows/agent-notify.yml" "$dir/.github/workflows/"
+  cp "$template/.github/workflows/agent-notify.yml" "$template/.github/workflows/land-map.yml" \
+    "$template/.github/workflows/land-verify.yml" "$dir/.github/workflows/"
   cp "$template/ci/checks-node.yml" "$dir/.github/workflows/"
   cp "$template/makefiles/Makefile.typescript" "$dir/Makefile"
   printf 'name: other\n' >"$dir/.github/workflows/release.yml"
@@ -525,6 +526,10 @@ case $args in
   "api --paginate repos/acme/shop/rulesets?includes_parents=false --jq "*'"agent-guardrails-review")'*)
     [[ ! -e $FAKE_RULESETS/review.json ]] || echo 8 ;;
   "api --paginate repos/acme/shop/rulesets?includes_parents=false --jq "*) echo "" ;;
+  # The repository variable GUARDRAILS_LAND (docs/land.md): unset unless FAKE_LAND holds its value.
+  "api repos/"*"/actions/variables/GUARDRAILS_LAND --jq .value")
+    if [[ -n ${FAKE_LAND:-} ]]; then echo "$FAKE_LAND"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+    ;;
   "api repos/acme/shop/rulesets/7") cat "$FAKE_RULESETS/branch.json" ;;
   "api repos/acme/shop/rulesets/8") cat "$FAKE_RULESETS/review.json" ;;
   "api repos/acme/shop/rulesets/9") cat "$FAKE_RULESETS/tag.json" ;;
@@ -853,6 +858,23 @@ run_shim() {
   printf '%s' $?
   set -e
 }
+echo "land checks"
+expect_eq "gate mode adds land-python for the Python checks only" "$(land_checks $'checks-node\nchecks-python')" land-python
+expect_eq "no land check for languages land does not support" "$(land_checks checks-node)" ""
+land_checks_json=$(pinned_checks $'checks-python\nland-python')
+expect_eq "land-python is required from GitHub Actions" \
+  "$(jq -r '.[] | select(.context == "land-python") | .integration_id' <<<"$land_checks_json")" 15368
+land_rules=$(jq -n -c --argjson b "$(branch_ruleset agent-guardrails "$land_checks_json")" \
+  --argjson v "$(review_ruleset agent-guardrails-review)" --argjson t "$(tag_ruleset agent-guardrails-tags)" \
+  '{branch: $b, review: $v, tag: $t, defaultBranch: "main"}')
+expect_eq "gate mode with land-python required holds" "$(jq -c '.land = "gate"' <<<"$land_rules" | ruleset_problems)" ""
+expect_eq "land-python required without gate mode is an alarm (nothing would report it)" \
+  "$(jq -c '.land = ""' <<<"$land_rules" | ruleset_problems | grep -c 'GUARDRAILS_LAND is not gate')" 1
+plain_rules=$(jq -c --argjson b "$(branch_ruleset agent-guardrails "$(pinned_checks checks-python)")" '.branch = $b' <<<"$land_rules")
+expect_eq "gate mode without a required land check is an alarm" \
+  "$(jq -c '.land = "gate"' <<<"$plain_rules" | ruleset_problems | grep -c 'no land-<lang> check is required')" 1
+expect_eq "shadow mode needs no land check" "$(jq -c '.land = "shadow"' <<<"$plain_rules" | ruleset_problems)" ""
+
 echo "ruleset_problems"
 checks=$(pinned_checks checks-node)
 review_mode=$(jq -n -c --argjson b "$(branch_ruleset agent-guardrails "$checks")" \

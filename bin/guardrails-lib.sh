@@ -880,6 +880,32 @@ graphql_with_retry() {
   die "GitHub did not answer the GraphQL query after $attempts attempts. Last error: $err"
 }
 
+# Prints the repository variable GUARDRAILS_LAND of a repository (docs/land.md: shadow, gate), or nothing when it is
+# not set. The variable is the owner's switch: the agent's App cannot set variables, and a PR cannot change it.
+# Dies when GitHub cannot be read. Argument: owner/repo.
+land_mode() {
+  local out err status=0
+  err=$(mktemp) || die "cannot create a temporary file"
+  out=$(gh api "repos/$1/actions/variables/GUARDRAILS_LAND" --jq .value 2>"$err") || status=$?
+  if [[ $status -ne 0 ]]; then
+    if grep -F '(HTTP 404)' "$err" >/dev/null; then
+      rm -f "$err"
+      return 0
+    fi
+    out=$(<"$err")
+    rm -f "$err"
+    die "cannot read the repository variable GUARDRAILS_LAND of $1: $out"
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+
+# The land checks that gate mode adds (docs/land.md): land-<lang> for each checks-<lang> job whose language land
+# supports, one per line. Argument: checks-<lang> job names, one per line.
+land_checks() {
+  awk '$0 == "checks-python" { print "land-python" }' <<<"$1"
+}
+
 # The required checks of a kit repository as ruleset entries: guard, security and each checks-<lang> job, pinned
 # to GitHub Actions (integration 15368) so no other App can report them. kit_drift has made sure the security
 # workflow is the kit's before the ruleset requires it. Argument: checks-<lang> job names, one per line.
@@ -1157,6 +1183,13 @@ ruleset_problems() {
          (if pinned($b; . == "security") then empty else $security_not_required end),
          (if pinned($b; startswith("checks-")) then empty
           else "no checks-<lang> job is a required check from GitHub Actions any more" end),
+         # land (docs/land.md): in gate mode a land-<lang> check must be required; one required outside gate mode is
+         # never reported (land-verify runs only in gate mode), so every PR would wait for it forever.
+         (if (.land // "") == "gate" and (pinned($b; startswith("land-")) | not)
+          then "GUARDRAILS_LAND is gate, but no land-<lang> check is required, so PRs merge without land'"'"'s proof. Run guardrails on again"
+          elif (.land // "") != "gate" and any(checks($b)[]; .context | startswith("land-"))
+          then "a land-<lang> check is required, but GUARDRAILS_LAND is not gate, so nothing reports it and no PR can merge. Set it back to gate, or run guardrails on again"
+          else empty end),
          (if (rule($b; "pull_request").parameters.allowed_merge_methods // []) == ["squash"] then empty
           else "the agent-guardrails ruleset allows merges other than squash" end),
          (rule($b; "merge_queue") as $q
