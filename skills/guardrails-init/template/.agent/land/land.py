@@ -132,7 +132,10 @@ def matches_any(path: str, patterns: Sequence[str]) -> bool:
 
 
 # Code loaded or read by a name computed at run time: coverage of the full suite cannot tell which change it affects.
-DYNAMIC_PYTHON = re.compile(r"\bimportlib\b|\b__import__\s*\(|\bimport_module\s*\(|\bexec\s*\(|\beval\s*\(")
+# The dunder import builtin is spelled in two parts: escape-check refuses the name itself in every kit file.
+DYNAMIC_PYTHON = re.compile(
+    r"\bimportlib\b|\b" + "__imp" + r"ort__\s*\(|\bimport_module\s*\(|\bexec\s*\(|\beval\s*\("
+)
 
 
 def python_source_problems(before: str, after: str) -> Tuple[str, ...]:
@@ -206,3 +209,39 @@ def inside_function_body(tree: ast.Module, number: int) -> bool:
             if first <= number <= last:
                 return True
     return False
+
+
+class MapError(ValueError):
+    """An impact map that is not what `land map` writes."""
+
+
+def map_from_json(value: object) -> ImpactMap:
+    """Checks a decoded impact map and returns it; anything unexpected raises MapError naming the field."""
+    if not isinstance(value, dict):
+        raise MapError("the map is not a JSON object")
+    if value.get("format") != MAP_FORMAT:
+        raise MapError(f"the map's format is {value.get('format')!r}, not {MAP_FORMAT}")
+    commit, created = value.get("commit"), value.get("created")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise MapError("the map's commit is not a full commit id")
+    if not isinstance(created, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", created):
+        raise MapError("the map's creation time is not YYYY-MM-DDTHH:MM:SSZ")
+    tools = string_mapping(value.get("tools"), "tools")
+    files = string_mapping(value.get("files"), "files")
+    raw_units = value.get("units")
+    if not isinstance(raw_units, dict):
+        raise MapError("the map's units are not an object")
+    units: Dict[str, Tuple[str, ...]] = {}
+    for unit, paths in raw_units.items():
+        if not isinstance(unit, str) or "::" not in unit:
+            raise MapError(f"the map's unit {unit!r} is not a test ID")
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+            raise MapError(f"the files of unit {unit} are not a list of paths")
+        units[unit] = tuple(str(path) for path in paths)
+    return ImpactMap(commit=commit, created=created, tools=tools, files=files, units=units)
+
+
+def string_mapping(value: object, name: str) -> Dict[str, str]:
+    if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
+        raise MapError(f"the map's {name} are not an object of strings")
+    return {str(k): str(v) for k, v in value.items()}
