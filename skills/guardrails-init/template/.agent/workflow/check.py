@@ -1,9 +1,10 @@
 """Reads a GitHub Actions workflow as data and prints what the guard refuses in it, one problem per line.
 
 Usage (the workflow on stdin):
-  python3 -I -S -B check.py token-problems
+  python3 -I -S -B check.py token-problems [<path>]
       Every workflow: a token that may write checks or statuses (write-all included), a permission value
-      GitHub does not define, or YAML this check cannot read.
+      GitHub does not define, or YAML this check cannot read. With the path, land-verify.yml's report job may
+      write checks when the file has exactly the shape land_verify_report_job accepts.
   python3 -I -S -B check.py changed-problems <path>
       A workflow a change adds or edits: any write permission, a job id or job name of a required check
       (guard, security, checks-<lang>, merge-approval) outside its own file, a job name computed by an
@@ -71,6 +72,8 @@ AMBIGUOUS_CHARACTERS = {
     " ": "a paragraph separator (U+2029)",
 }
 GUARD_WORKFLOW = ".github/workflows/agent-guard.yml"
+LAND_VERIFY_WORKFLOW = ".github/workflows/land-verify.yml"
+LAND_MAP_WORKFLOW = ".github/workflows/land-map.yml"
 GUARD_TRIGGER_PROBLEM = (
     "changes the guard trigger (it must stay pull_request_target and merge_group with checks_requested only)"
 )
@@ -275,10 +278,47 @@ def whole_permission(permissions: PermissionSet) -> str:
     return normalized(permissions.value)
 
 
-def token_problems(workflow: YamlMapping) -> List[str]:
-    """Each place where the workflow's token may write checks or statuses."""
+def land_verify_report_job(path: str, workflow: YamlMapping) -> Optional[str]:
+    """The one job allowed to write checks: land-verify.yml's report job (docs/land.md), when the file has exactly the
+    shape that keeps PR code away from that token, else None.
+
+    workflow_run always runs the default branch's copy of a workflow, never a PR's, so its token is safe from PR
+    code as long as the file has no other trigger. The shape: `on` is exactly workflow_run of [checks-python] with
+    types [completed]; the workflow's own permissions are `contents: read` only; exactly one job writes, it writes
+    only checks, and it checks out nothing (it runs no repository code, only the GitHub CLI on the verdict)."""
+    if path != LAND_VERIFY_WORKFLOW:
+        return None
+    on = workflow.get("on")
+    if not isinstance(on, dict) or list(on) != ["workflow_run"]:
+        return None
+    trigger = on["workflow_run"]
+    if not (isinstance(trigger, dict) and sorted(trigger) == ["types", "workflows"]
+            and trigger["workflows"] == ["checks-python"] and trigger["types"] == ["completed"]):
+        return None
+    top = lookup(workflow, "permissions")
+    if not isinstance(top, dict) or permission_levels(PermissionSet("the workflow", top)) != {"contents": "read"}:
+        return None
+    writers: List[str] = []
+    for job_id, job in jobs_of(workflow).items():
+        value = lookup(job, "permissions")
+        if value is None:
+            continue
+        levels = permission_levels(PermissionSet(f"job {shown(job_id)}", value))
+        if any(level == "write" for level in levels.values()):
+            if levels != {"checks": "write"} or "actions/checkout" in "\n".join(scalars(job)):
+                return None
+            writers.append(job_id)
+    return writers[0] if len(writers) == 1 else None
+
+
+def token_problems(workflow: YamlMapping, path: str) -> List[str]:
+    """Each place where the workflow's token may write checks or statuses (land-verify.yml's report job excepted,
+    see land_verify_report_job)."""
     problems: List[str] = []
+    allowed = land_verify_report_job(path, workflow)
     for permissions in permission_sets(workflow):
+        if allowed is not None and permissions.where == f"job {shown(allowed)}":
+            continue
         if isinstance(permissions.value, str):
             if whole_permission(permissions) == "write-all":
                 problems.append(
@@ -294,10 +334,14 @@ def token_problems(workflow: YamlMapping) -> List[str]:
     return problems
 
 
-def write_problems(workflow: YamlMapping) -> List[str]:
-    """Each write permission the workflow asks for: a workflow a change touches stays read-only."""
+def write_problems(path: str, workflow: YamlMapping) -> List[str]:
+    """Each write permission the workflow asks for: a workflow a change touches stays read-only (land-verify.yml's
+    report job excepted, see land_verify_report_job)."""
     problems: List[str] = []
+    allowed = land_verify_report_job(path, workflow)
     for permissions in permission_sets(workflow):
+        if allowed is not None and permissions.where == f"job {shown(allowed)}":
+            continue
         if isinstance(permissions.value, str):
             if whole_permission(permissions) == "write-all":
                 problems.append(
@@ -323,11 +367,15 @@ def own_check_name(path: str) -> str:
         return "guard"
     if name == "security.yml" or (name.startswith("checks-") and name.endswith(".yml")):
         return name[: -len(".yml")]
+    if path == LAND_MAP_WORKFLOW:
+        return "land-map"
     return ""
 
 
 def is_reserved(name: str) -> bool:
-    return name in RESERVED_NAMES or name.startswith("checks-")
+    """Names of required checks: a job with such a name would report a check run under it. land's checks
+    (land-<lang>) are reported by land-verify.yml through the API, so every land- name is reserved."""
+    return name in RESERVED_NAMES or name.startswith("checks-") or name.startswith("land-")
 
 
 def name_problems(path: str, workflow: YamlMapping) -> List[str]:
@@ -385,7 +433,7 @@ def guard_trigger_problems(workflow: YamlMapping) -> List[str]:
 
 def changed_problems(path: str, data: bytes) -> List[str]:
     workflow = read_workflow(data)
-    problems = write_problems(workflow) + name_problems(path, workflow)
+    problems = write_problems(path, workflow) + name_problems(path, workflow)
     if path == GUARD_WORKFLOW:
         # Its comments explain merge-approval; it cannot post statuses (token_problems checks every workflow).
         problems += guard_trigger_problems(workflow)
@@ -403,14 +451,17 @@ def main(arguments: List[str]) -> int:
     if sys.version_info < (3, 8):
         print("check.py needs Python 3.8 or newer", file=sys.stderr)
         return 3
-    token = arguments == ["token-problems"]
+    token = arguments[:1] == ["token-problems"] and len(arguments) <= 2
     changed = len(arguments) == 2 and arguments[0] == "changed-problems"
     if not token and not changed:
-        print("usage: check.py token-problems | check.py changed-problems <path>  (workflow on stdin)", file=sys.stderr)
+        print("usage: check.py token-problems [<path>] | check.py changed-problems <path>  (workflow on stdin)", file=sys.stderr)
         return 2
     data = sys.stdin.buffer.read()
     try:
-        problems = token_problems(read_workflow(data)) if token else changed_problems(arguments[1], data)
+        if token:
+            problems = token_problems(read_workflow(data), arguments[1] if len(arguments) == 2 else "")
+        else:
+            problems = changed_problems(arguments[1], data)
     except UnreadableWorkflow as error:
         problems = [f"{error}; the guard reads workflows as plain YAML only"]
     for problem in problems:

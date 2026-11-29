@@ -8,14 +8,26 @@ versions follow [Semantic Versioning](https://semver.org/). A release is cut by 
 
 ### Added
 
+- land's gate mode for Python projects (docs/land.md). With `GUARDRAILS_LAND=gate`, a PR's checks run only the
+  tests its change can affect, and upload what ran as an attestation. `land-verify.yml` runs from the default
+  branch on each checks run. It recomputes the selection with the default branch's code and map, and refuses:
+  - a narrower selection;
+  - a missing, doubled, failing or skipped required result;
+  - an attestation of another head;
+  - an artifact with any other file.
+
+  It reports the required check `land-python`, which `guardrails on` requires in gate mode. The map is now
+  rebuilt on every merge to the default branch (`land-map.yml`), and issue and pull request templates no longer
+  force the full suite. The workflow check reserves `land-` job names and lets only `land-verify.yml`'s report
+  job write checks, in exactly the shape that keeps PR code away from its token.
+
 - land, in trial mode for Python projects (docs/land.md). With the repository variable `GUARDRAILS_LAND=shadow`,
-  `checks-python` builds an impact map of the default branch nightly: each test and the repository files it
-  executed or opened. Next to the full suite, which still decides, each PR's run then reports which tests land
-  would have selected for its change, the test time that selection takes, and any failing test it would have left
-  out. Every change that coverage cannot tie to tests selects the full suite: code outside a function body, a
-  new or unknown file, configuration, lockfiles, test infrastructure, guardrail files and code loaded by a
-  computed name. The map comes only from the default branch's own nightly run. The design for making the
-  selection a merge gate, and for the other languages, is in docs/land.md.
+  `land-map.yml` builds an impact map of the default branch on every merge and nightly: each test and the
+  repository files it executed or opened. Next to the full suite, which still decides, each PR's run then reports
+  which tests land would have selected for its change, the test time that selection takes, and any failing test it
+  would have left out. Every change that coverage cannot tie to tests selects the full suite: code outside a
+  function body, a new or unknown file, configuration, lockfiles, test infrastructure, guardrail files and code
+  loaded by a computed name. The map comes only from the default branch's own map runs.
 
 ## [0.7.1] - 2026-11-21
 

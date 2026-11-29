@@ -43,7 +43,8 @@ kit_project() {
   cp "$template/.claude/settings.json" "$1/.claude/settings.json"
   cp "$template/.cursor/hooks.json" "$1/.cursor/hooks.json"
   cp "$template/.github/workflows/agent-guard.yml" "$template/.github/workflows/security.yml" \
-    "$template/.github/workflows/agent-notify.yml" "$template/ci/checks-node.yml" "$1/.github/workflows/"
+    "$template/.github/workflows/agent-notify.yml" "$template/.github/workflows/land-map.yml" \
+    "$template/.github/workflows/land-verify.yml" "$template/ci/checks-node.yml" "$1/.github/workflows/"
   cp "$template/makefiles/Makefile.typescript" "$1/Makefile"
   printf 'name: other\n' >"$1/.github/workflows/release.yml"
   printf 'spec\n' >"$1/specs/ABC-1/acceptance-criteria.md"

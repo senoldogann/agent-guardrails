@@ -5,13 +5,23 @@ Usage (through .agent/bin/land, from the project root):
       Runs the full suite with pytest_land and writes the impact map of HEAD. Exits with pytest's status, so a red
       suite fails the nightly run; the map is written either way.
   cli.py fetch-map <default-branch> <out-dir>
-      Writes <out-dir>/map.json from the newest successful land-map job run (checks-python.yml, nightly or by hand) of the default branch, read through the
+      Writes <out-dir>/map.json from the newest successful land-map.yml run of the default branch (on a merge, nightly
+      or by hand), read through the
       GitHub Actions API, and <out-dir>/status.json with why the map cannot be used (or null).
   cli.py select <map-dir> <head>
       Prints the selection for <head> as JSON.
   cli.py shadow <map-dir> <head> <results-dir> <out-dir>
       Trial mode: compares the selection with the full suite's results of the same head and writes
       <out-dir>/shadow.json and shadow.md. It never fails the run because of what it finds.
+  cli.py run <map-dir> <out-dir>
+      Gate mode: runs only the selection for HEAD (the full suite with `make test` when land requires it), writes the
+      normalized results as `make test` does, and <out-dir>/attestation.json and results.tsv. Exits with pytest's
+      status.
+  cli.py fetch-attestation <run-id> <head> <out.zip>
+      Writes the land-attestation artifact of that checks run, for that head, as GitHub lists it.
+  cli.py verify <map-dir> <attestation.zip> <head> <out-dir>
+      The default branch's verifier (land-verify.yml): writes <out-dir>/verdict.json from the run's land-attestation
+      artifact, judged against the selection this checkout's land code computes for <head>.
 
 The map, its status and the land code are read from the default branch side (the map's own commit for the
 owner's no-tests patterns), never from the PR's own configuration.
@@ -23,6 +33,7 @@ import datetime
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -36,9 +47,12 @@ import land
 from land import ChangedFile, Context, ImpactMap, Selection
 
 COVERAGE_REQUIREMENT = "coverage==7.10.7"
-MAP_WORKFLOW = ".github/workflows/checks-python.yml"
+MAP_WORKFLOW = ".github/workflows/land-map.yml"
 MAP_ARTIFACT = "land-map"
-MAP_EVENTS = ("schedule", "workflow_dispatch")
+MAP_EVENTS = ("push", "schedule", "workflow_dispatch")
+ATTESTATION_ARTIFACT = "land-attestation"
+ATTESTATION_FILES = ("attestation.json", "results.tsv")
+RESULTS = Path(".agent/reports/results")
 MAX_MAP_AGE = datetime.timedelta(days=7)
 MAX_COMMITS_BEHIND = 200
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
@@ -164,15 +178,24 @@ def download_archive(url: str, token: str) -> bytes:
     return archive
 
 
-def map_from_archive(archive: bytes) -> Dict[str, object]:
-    """map.json from the artifact archive, read in memory: exactly one regular file with that name, never extracted."""
+def archive_files(archive: bytes, names: Sequence[str]) -> Dict[str, bytes]:
+    """The files of an artifact archive, read in memory and never extracted: exactly `names`, each a regular file
+    within the size limit. Anything else (another name, a directory, a link, a path) refuses the whole archive."""
     with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
         entries = bundle.infolist()
-        if [entry.filename for entry in entries] != ["map.json"] or entries[0].is_dir():
-            raise LandError(f"the land-map artifact must hold only map.json, not {[e.filename for e in entries]}")
-        if entries[0].file_size > MAX_MAP_BYTES or (entries[0].external_attr >> 16) & 0o170000 not in (0, 0o100000):
-            raise LandError("map.json in the land-map artifact is too large or not a regular file")
-        value = json.loads(bundle.read(entries[0]))
+        if sorted(entry.filename for entry in entries) != sorted(names):
+            raise LandError(f"the artifact must hold exactly {list(names)}, not {[e.filename for e in entries]}")
+        files: Dict[str, bytes] = {}
+        for entry in entries:
+            if entry.is_dir() or entry.file_size > MAX_MAP_BYTES or (entry.external_attr >> 16) & 0o170000 not in (0, 0o100000):
+                raise LandError(f"{entry.filename} in the artifact is too large or not a regular file")
+            files[entry.filename] = bundle.read(entry)
+    return files
+
+
+def map_from_archive(archive: bytes) -> Dict[str, object]:
+    """map.json from the land-map artifact (see archive_files)."""
+    value = json.loads(archive_files(archive, ["map.json"])["map.json"])
     if not isinstance(value, dict):
         raise LandError("map.json is not a JSON object")
     return value
@@ -188,10 +211,11 @@ def runs_of(payload: Mapping[str, object]) -> List[Dict[str, object]]:
 def newest_map_run(runs: Sequence[Mapping[str, object]], default_branch: str) -> Tuple[Optional[Mapping[str, object]], Optional[str]]:
     """The newest successful land-map run of the default branch, and why the map cannot be trusted (or None).
 
-    Only runs of the default branch's own land-map.yml started by the schedule or by hand count: a run on another
-    branch, or of another workflow with the same name, ran other code. A newest completed run that did not
-    succeed (failed, cancelled, timed out) is a problem even when an older run succeeded: its failures are not
-    explained yet, so land runs the full suite.
+    Only runs of the default branch's own land-map.yml started by a push to it, the schedule or by hand count: a
+    run on another branch, or of another workflow with the same name, ran other code. A newest finished run that
+    did not succeed (failed, timed out) is a problem even when an older run succeeded: its failures are not
+    explained yet, so land runs the full suite. Cancelled runs are skipped: a newer push cancels the map run of
+    the one before (the workflow's concurrency), which says nothing about the suite.
     """
     mine = [
         run
@@ -199,7 +223,7 @@ def newest_map_run(runs: Sequence[Mapping[str, object]], default_branch: str) ->
         if run.get("path") == MAP_WORKFLOW and run.get("head_branch") == default_branch and run.get("event") in MAP_EVENTS
     ]
     mine.sort(key=lambda run: (str(run.get("created_at")), int(str(run.get("run_number") or 0)), int(str(run.get("id") or 0))))
-    completed = [run for run in mine if run.get("status") == "completed"]
+    completed = [run for run in mine if run.get("status") == "completed" and run.get("conclusion") != "cancelled"]
     successful = [run for run in completed if run.get("conclusion") == "success"]
     problem: Optional[str] = None
     if completed and completed[-1].get("conclusion") != "success":
@@ -214,7 +238,7 @@ def command_fetch_map(default_branch: str, out_dir: Path) -> int:
     if not token or not repository:
         raise LandError("fetch-map needs GITHUB_TOKEN and GITHUB_REPOSITORY (it runs in GitHub Actions)")
     branch = urllib.parse.quote(default_branch, safe="")
-    url = f"{api}/repos/{repository}/actions/workflows/checks-python.yml/runs?branch={branch}&per_page=30"
+    url = f"{api}/repos/{repository}/actions/workflows/land-map.yml/runs?branch={branch}&per_page=30"
     run, problem = newest_map_run(runs_of(api_json(url, token)), default_branch)
     if run is None:
         write_json(out_dir / "status.json", {"problem": problem or "no successful land-map run of the default branch"})
@@ -323,7 +347,7 @@ def selection_for(map_dir: Path, head: str) -> Tuple[Selection, Optional[ImpactM
     paths = land.changed_paths(imap.files, head_files)
     classified = kinds(paths)
     changes = [change_of(p, classified[p], imap.files.get(p), head_files.get(p)) for p in paths]
-    context = Context(map_problem=None, no_tests=no_tests_patterns(imap), reads_recorded=True, locked=locked)
+    context = Context(map_problem=None, no_tests=no_tests_patterns(imap), reads_recorded=True, locked=locked, inert=land.INERT)
     return land.select(imap, changes, context), imap
 
 
@@ -415,8 +439,131 @@ def command_shadow(map_dir: Path, head: str, results_dir: Path, out_dir: Path) -
     return 0
 
 
+def node_id(unit: str) -> str:
+    """A kit test ID as pytest's node ID: <file>::<Class> > <test> becomes <file>::<Class>::<test>."""
+    if "::" not in unit:
+        return unit
+    path, rest = unit.split("::", 1)
+    return path + "::" + rest.replace(" > ", "::")
+
+
+def run_selected(selection: Selection) -> int:
+    """Runs the selection the way the project's `make test` runs the suite (the locked integrity plugin and the
+    report log), so results-pytest writes the same normalized results; the full suite is `make test` itself."""
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    if selection.full is not None:
+        return subprocess.run(["make", "--no-print-directory", "test"]).returncode
+    targets = sorted({node_id(unit) for unit in selection.units} | set(selection.test_files))
+    tsv = RESULTS / "test.tsv"
+    if not targets:
+        tsv.write_text("")
+        return 0
+    log = RESULTS / "test.reportlog.jsonl"
+    args_file = RESULTS / "land-targets.txt"
+    args_file.write_text("".join(target + "\n" for target in targets))
+    environment = dict(os.environ)
+    support = str(Path(".agent/test-support").resolve())
+    environment["PYTHONPATH"] = support + (os.pathsep + environment["PYTHONPATH"] if environment.get("PYTHONPATH") else "")
+    status = subprocess.run(
+        ["uv", "run", "pytest", "-p", "no:cacheprovider", "-p", "pytest_integrity", f"--report-log={log}", f"@{args_file}"],
+        env=environment,
+    ).returncode
+    converted = subprocess.run([".agent/bin/results-pytest", str(log)], capture_output=True, text=True)
+    if converted.returncode != 0:
+        raise LandError(f"results-pytest failed: {converted.stderr.strip()}")
+    tsv.write_text(converted.stdout)
+    return status
+
+
+def command_fetch_attestation(run_id: str, head: str, out: Path) -> int:
+    """Writes the land-attestation archive of exactly one checks run: the artifact must belong to run `run_id`
+    and to head `head` (GitHub's own record of the run, not anything the run wrote), and must not be expired."""
+    token = os.environ.get("GITHUB_TOKEN", "")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    if not token or not repository:
+        raise LandError("fetch-attestation needs GITHUB_TOKEN and GITHUB_REPOSITORY (it runs in GitHub Actions)")
+    if not run_id.isdigit() or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+        raise LandError("fetch-attestation needs a run id and a full head SHA")
+    listed = api_json(f"{api}/repos/{repository}/actions/runs/{run_id}/artifacts?name={ATTESTATION_ARTIFACT}&per_page=100", token)
+    artifacts = listed.get("artifacts")
+    candidates = [
+        artifact
+        for artifact in (artifacts if isinstance(artifacts, list) else [])
+        if isinstance(artifact, dict)
+        and artifact.get("name") == ATTESTATION_ARTIFACT
+        and not artifact.get("expired")
+        and isinstance(artifact.get("workflow_run"), dict)
+        and str(artifact["workflow_run"].get("id")) == run_id
+        and artifact["workflow_run"].get("head_sha") == head
+    ]
+    if not candidates:
+        raise LandError(f"run {run_id} has no {ATTESTATION_ARTIFACT} artifact for {head}")
+    newest = max(candidates, key=lambda artifact: (str(artifact.get("created_at")), int(str(artifact.get("id") or 0))))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(download_archive(str(newest.get("archive_download_url")), token))
+    return 0
+
+
+def command_run(map_dir: Path, out_dir: Path) -> int:
+    """Runs the selection for HEAD and writes the attestation and the results the verifier reads."""
+    if git("status", "--porcelain").strip():
+        raise LandError("the working tree must be clean: the attestation describes HEAD")
+    head = git("rev-parse", "HEAD").strip()
+    started = utc_now()
+    selection, imap = selection_for(map_dir, head)
+    status = run_selected(selection)
+    status_file = map_dir / "status.json"
+    map_status = json.loads(status_file.read_text()) if status_file.is_file() else {}
+    attestation = {
+        "format": 1,
+        "head": head,
+        "tree": git("rev-parse", "HEAD^{tree}").strip(),
+        "map_commit": imap.commit if imap is not None else "0" * 40,
+        "map_run": map_status.get("run") if isinstance(map_status, dict) else None,
+        "selection": selection_json(selection),
+        "seconds": round((utc_now() - started).total_seconds(), 1),
+    }
+    write_json(out_dir / "attestation.json", attestation)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "results.tsv").write_text((RESULTS / "test.tsv").read_text())
+    selected = "the full suite" if selection.full is not None else f"{len(selection.units)} test(s) and {len(selection.test_files)} test file(s)"
+    print(f"land run: {selected}; pytest status {status}")
+    return status
+
+
+def command_verify(map_dir: Path, archive_path: Path, head: str, out_dir: Path) -> int:
+    """The default branch's check of one run: recomputes the selection for `head` with this checkout's land code
+    and the map from fetch-map, reads the run's land-attestation artifact as data, and writes verdict.json
+    ({conclusion, problems, attestation}). Exits 0 when it could judge; the verdict carries the conclusion."""
+    problems: List[str] = []
+    attestation_value: object = None
+    try:
+        files = archive_files(archive_path.read_bytes(), ATTESTATION_FILES)
+        attestation_value = json.loads(files["attestation.json"])
+        attestation = land.attestation_from_json(attestation_value)
+        results, doubled = land.results_from_tsv(files["results.tsv"].decode("utf-8"))
+        expected, imap = selection_for(map_dir, head)
+        if imap is None:
+            problems.append(f"no usable impact map: {expected.full}")
+        else:
+            existing = frozenset(path for path in tree_blobs(head))
+            tree = git("rev-parse", f"{head}^{{tree}}").strip()
+            problems += land.verify(expected, imap, attestation, results, doubled, head, tree, existing)
+    except (LandError, land.MapError, ValueError, UnicodeDecodeError, zipfile.BadZipFile, OSError) as error:
+        problems.append(f"the run's land-attestation cannot be read: {error}")
+    verdict = {
+        "conclusion": "success" if not problems else "failure",
+        "problems": problems,
+        "attestation": attestation_value if isinstance(attestation_value, dict) else None,
+    }
+    write_json(out_dir / "verdict.json", verdict)
+    print("\n".join(problems) if problems else "land: the run proves the default branch's selection")
+    return 0
+
+
 def main(argv: Sequence[str]) -> int:
-    commands = {"map": 1, "fetch-map": 2, "select": 2, "shadow": 4}
+    commands = {"map": 1, "fetch-map": 2, "fetch-attestation": 3, "select": 2, "shadow": 4, "run": 2, "verify": 4}
     if len(argv) < 1 or argv[0] not in commands or len(argv) - 1 != commands[argv[0]]:
         print(__doc__, file=sys.stderr)
         return 2
@@ -427,6 +574,12 @@ def main(argv: Sequence[str]) -> int:
             return command_fetch_map(argv[1], Path(argv[2]))
         if argv[0] == "select":
             return command_select(Path(argv[1]), argv[2])
+        if argv[0] == "fetch-attestation":
+            return command_fetch_attestation(argv[1], argv[2], Path(argv[3]))
+        if argv[0] == "run":
+            return command_run(Path(argv[1]), Path(argv[2]))
+        if argv[0] == "verify":
+            return command_verify(Path(argv[1]), Path(argv[2]), argv[3], Path(argv[4]))
         return command_shadow(Path(argv[1]), argv[2], Path(argv[3]), Path(argv[4]))
     except (LandError, land.MapError) as error:
         print(f"error: {error}", file=sys.stderr)

@@ -37,7 +37,7 @@ kit_drift() {
     printf 'differs or missing: .claude/settings.json\n'
   cmp -s "$template/.cursor/hooks.json" "$dir/.cursor/hooks.json" ||
     printf 'differs or missing: .cursor/hooks.json\n'
-  for name in agent-guard.yml security.yml agent-notify.yml; do
+  for name in agent-guard.yml security.yml agent-notify.yml land-map.yml land-verify.yml; do
     cmp -s "$template/.github/workflows/$name" "$dir/.github/workflows/$name" ||
       printf 'differs or missing: .github/workflows/%s\n' "$name"
   done
@@ -85,9 +85,10 @@ kit_local_changes() {
 # so fake a required check or an approval): `checks` or `statuses` at write, `write-all`, a permission GitHub
 # does not define, or YAML the check cannot read. Nothing printed means none. It runs the template's
 # .agent/workflow/check.py, the same file ci-guard runs, so the owner's side and CI cannot disagree; it dies
-# when that check cannot run.
+# when that check cannot run. Argument: the workflow's repository path (land-verify.yml's report job may write
+# checks only at its own path, see check.py's land_verify_report_job).
 workflow_token_problems() {
-  python3 -I -S -B "$template/.agent/workflow/check.py" token-problems ||
+  python3 -I -S -B "$template/.agent/workflow/check.py" token-problems "$1" ||
     die "could not check a workflow: $template/.agent/workflow/check.py needs python3 3.8 or newer"
 }
 
@@ -108,7 +109,7 @@ require_no_status_rights() {
   while IFS= read -r -d '' workflow; do
     [[ -f $workflow ]] || continue
     is_workflow_file "$workflow" || continue
-    problems=$(workflow_token_problems <"$workflow")
+    problems=$(workflow_token_problems "${workflow#"$dir"/}" <"$workflow")
     [[ -z $problems ]] ||
       die "${workflow#"$dir"/} could let its token write checks or statuses (could fake an approval); fix that first:
 $problems"
@@ -337,7 +338,8 @@ remove_kit_files() {
   # place without an error. This runs in $(...), so only this subshell loses them.
   unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
   unstage_paths "$dir" .agent .github/workflows/agent-guard.yml .github/workflows/security.yml \
-    .github/security-ignore .github/workflows/agent-notify.yml
+    .github/security-ignore .github/workflows/agent-notify.yml .github/workflows/land-map.yml \
+    .github/workflows/land-verify.yml
   # The checks-<lang> workflows: removed when they are the kit's, kept and noted otherwise. A name git has to quote
   # names no kit workflow, so it is kept.
   entries=$(git -C "$dir" ls-files -s -- ':(glob).github/workflows/checks-*.yml') ||
@@ -878,6 +880,32 @@ graphql_with_retry() {
   die "GitHub did not answer the GraphQL query after $attempts attempts. Last error: $err"
 }
 
+# Prints the repository variable GUARDRAILS_LAND of a repository (docs/land.md: shadow, gate), or nothing when it is
+# not set. The variable is the owner's switch: the agent's App cannot set variables, and a PR cannot change it.
+# Dies when GitHub cannot be read. Argument: owner/repo.
+land_mode() {
+  local out err status=0
+  err=$(mktemp) || die "cannot create a temporary file"
+  out=$(gh api "repos/$1/actions/variables/GUARDRAILS_LAND" --jq .value 2>"$err") || status=$?
+  if [[ $status -ne 0 ]]; then
+    if grep -F '(HTTP 404)' "$err" >/dev/null; then
+      rm -f "$err"
+      return 0
+    fi
+    out=$(<"$err")
+    rm -f "$err"
+    die "cannot read the repository variable GUARDRAILS_LAND of $1: $out"
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+
+# The land checks that gate mode adds (docs/land.md): land-<lang> for each checks-<lang> job whose language land
+# supports, one per line. Argument: checks-<lang> job names, one per line.
+land_checks() {
+  awk '$0 == "checks-python" { print "land-python" }' <<<"$1"
+}
+
 # The required checks of a kit repository as ruleset entries: guard, security and each checks-<lang> job, pinned
 # to GitHub Actions (integration 15368) so no other App can report them. kit_drift has made sure the security
 # workflow is the kit's before the ruleset requires it. Argument: checks-<lang> job names, one per line.
@@ -1155,6 +1183,13 @@ ruleset_problems() {
          (if pinned($b; . == "security") then empty else $security_not_required end),
          (if pinned($b; startswith("checks-")) then empty
           else "no checks-<lang> job is a required check from GitHub Actions any more" end),
+         # land (docs/land.md): in gate mode a land-<lang> check must be required; one required outside gate mode is
+         # never reported (land-verify runs only in gate mode), so every PR would wait for it forever.
+         (if (.land // "") == "gate" and (pinned($b; startswith("land-")) | not)
+          then "GUARDRAILS_LAND is gate, but no land-<lang> check is required, so PRs merge without land'"'"'s proof. Run guardrails on again"
+          elif (.land // "") != "gate" and any(checks($b)[]; .context | startswith("land-"))
+          then "a land-<lang> check is required, but GUARDRAILS_LAND is not gate, so nothing reports it and no PR can merge. Set it back to gate, or run guardrails on again"
+          else empty end),
          (if (rule($b; "pull_request").parameters.allowed_merge_methods // []) == ["squash"] then empty
           else "the agent-guardrails ruleset allows merges other than squash" end),
          (rule($b; "merge_queue") as $q

@@ -45,7 +45,8 @@ cp -R "$template/.agent" "$project/.agent"
 cp "$template/.claude/settings.json" "$project/.claude/settings.json"
 cp "$template/.cursor/hooks.json" "$project/.cursor/hooks.json"
 cp "$template/.github/workflows/agent-guard.yml" "$template/.github/workflows/security.yml" \
-  "$template/.github/workflows/agent-notify.yml" "$template/ci/checks-node.yml" "$project/.github/workflows/"
+  "$template/.github/workflows/agent-notify.yml" "$template/.github/workflows/land-map.yml" \
+  "$template/.github/workflows/land-verify.yml" "$template/ci/checks-node.yml" "$project/.github/workflows/"
 printf '* @acme-owner\n' >"$project/.github/CODEOWNERS"
 git -C "$project" init -q -b main
 git -C "$project" add -A
@@ -68,6 +69,13 @@ case $args in
   "repo view acme/shop --json defaultBranchRef --jq .defaultBranchRef.name") echo main ;;
   "api user --jq .login") echo acme-owner ;;
   "api repos/acme/shop --jq .owner.type") echo Organization ;;
+  # The repository variable GUARDRAILS_LAND (docs/land.md): unset unless $fake/land holds its value.
+  "api repos/acme/shop/actions/variables/GUARDRAILS_LAND --jq .value")
+    if [[ -f $fake/land ]]; then cat "$fake/land"; else
+      printf 'gh: Not Found (HTTP 404)\n' >&2
+      exit 1
+    fi
+    ;;
   "api repos/acme/shop/codeowners/errors --jq "*) ;;
   "api --paginate repos/acme/shop/rulesets?includes_parents=false --jq "*'"agent-guardrails")'*)
     [[ ! -f $fake/branch.json ]] || echo 7
@@ -296,6 +304,17 @@ expect_eq "after merge-approval went in" "$(ruleset_writes)" "PUT agent-guardrai
 expect_eq "so both approvals are required" "$(approval_rules)" "merge-approval review"
 expect_out "the stop says so and keeps the flag" \
   "the agent-guardrails ruleset of acme/shop requires merge-approval now, and its agent-guardrails-review ruleset may still be there, so merges may need both your merge-approval and a code owner's review. Run again: guardrails on acme/shop --status-mode"
+
+# land in gate mode (GUARDRAILS_LAND=gate, docs/land.md) needs a language land supports: acme/shop is TypeScript, so
+# on refuses before any change instead of requiring a land check nothing would ever report.
+in_mode review
+printf 'gate\n' >"$fake/land"
+home=$app_home
+expect_eq "gate mode in a repository of a language land does not support is refused" "$(turn_on acme/shop)" 1
+expect_out "the refusal says why and how to undo it" "GUARDRAILS_LAND is gate on acme/shop, but land supports none of its languages"
+expect_eq "no ruleset is written" "$(ruleset_writes)" ""
+rm "$fake/land"
+home=$fake_home
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 [[ $failed -eq 0 ]]

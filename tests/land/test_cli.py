@@ -39,8 +39,8 @@ def test_the_newest_successful_default_branch_run_supplies_the_map() -> None:
     "override",
     [
         {"head_branch": "feat/x"},
-        {"path": ".github/workflows/land-map.yml"},
-        {"event": "push"},
+        {"path": ".github/workflows/checks-python.yml"},
+        {"event": "workflow_run"},
         {"event": "pull_request"},
     ],
 )
@@ -49,7 +49,7 @@ def test_runs_of_other_code_never_supply_the_map(override: Dict[str, str]) -> No
     assert chosen is not None and chosen["id"] == 1
 
 
-@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out"])
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out"])
 def test_a_newest_run_that_did_not_succeed_is_a_problem(conclusion: str) -> None:
     chosen, problem = cli.newest_map_run([run(1, "2026-11-27", "success"), run(2, "2026-11-28", conclusion)], BRANCH)
     assert chosen is not None and problem is not None and conclusion in problem
@@ -89,3 +89,29 @@ def test_the_artifact_holding_only_map_json_is_read() -> None:
 def test_any_other_artifact_is_refused(entries: List[Tuple[str, bytes, int]]) -> None:
     with pytest.raises(cli.LandError):
         cli.map_from_archive(archive(entries))
+
+
+def test_a_cancelled_newer_run_is_skipped() -> None:
+    chosen, problem = cli.newest_map_run([run(1, "2026-11-27", "success"), run(2, "2026-11-28", "cancelled")], BRANCH)
+    assert chosen is not None and chosen["id"] == 1 and problem is None
+
+
+def test_a_push_to_the_default_branch_supplies_the_map() -> None:
+    chosen, _ = cli.newest_map_run([run(1, "2026-11-27", "success"), run(2, "2026-11-28", "success", event="push")], BRANCH)
+    assert chosen is not None and chosen["id"] == 2
+
+
+def test_the_attestation_artifact_holds_exactly_its_two_files() -> None:
+    good = archive([("attestation.json", b"{}", REGULAR), ("results.tsv", b"", REGULAR)])
+    assert set(cli.archive_files(good, cli.ATTESTATION_FILES)) == {"attestation.json", "results.tsv"}
+    for entries in (
+        [("attestation.json", b"{}", REGULAR)],
+        [("attestation.json", b"{}", REGULAR), ("results.tsv", b"", REGULAR), ("extra", b"", REGULAR)],
+        [("attestation.json", b"{}", REGULAR), ("results.tsv", b"x", stat.S_IFLNK | 0o777)],
+    ):
+        with pytest.raises(cli.LandError):
+            cli.archive_files(archive(entries), cli.ATTESTATION_FILES)
+
+
+def test_kit_test_ids_become_pytest_node_ids() -> None:
+    assert cli.node_id("tests/test_a.py::TestCart > test_total[1-2]") == "tests/test_a.py::TestCart::test_total[1-2]"

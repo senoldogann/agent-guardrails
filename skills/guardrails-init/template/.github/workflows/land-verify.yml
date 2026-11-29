@@ -1,0 +1,99 @@
+# land (docs/land.md), gate mode (repository variable GUARDRAILS_LAND=gate): judges every checks-python run of a
+# pull request from the DEFAULT branch and reports the required check land-python on the PR's head.
+# workflow_run always runs this file, and the land code it checks out, from the default branch, never a PR's copy.
+# The PR's run is read only as data: its land-attestation artifact, through the API, by run id and head SHA, read in
+# memory (exactly attestation.json and results.tsv). The verify job is read-only and recomputes land's selection with
+# the default branch's code and map. Only the report job may write checks; it checks out nothing and posts the
+# verify job's verdict. ci-guard's workflow check accepts `checks: write` in this file alone, with exactly this
+# trigger and only in the report job, because a PR's own workflows run the PR's code.
+name: land-verify
+on:
+  workflow_run:
+    workflows: [checks-python]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: >-
+      vars.GUARDRAILS_LAND == 'gate' && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.path == '.github/workflows/checks-python.yml'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      conclusion: ${{ steps.verdict.outputs.conclusion }}
+      summary: ${{ steps.verdict.outputs.summary }}
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the PR head (as data)
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          export GUARDRAILS_FETCH_AUTH="Authorization: Basic $auth"
+          unset GH_TOKEN
+          git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null ||
+            git --config-env="http.${GITHUB_SERVER_URL}/.extraheader=GUARDRAILS_FETCH_AUTH" fetch --no-tags origin "$HEAD_SHA"
+      - name: Verify
+        id: verdict
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          token=$(openssl rand -hex 16)
+          echo "::stop-commands::${token}"
+          .agent/bin/land fetch-map "$DEFAULT_BRANCH" "$RUNNER_TEMP/map"
+          .agent/bin/land fetch-attestation "$RUN_ID" "$HEAD_SHA" "$RUNNER_TEMP/attestation.zip" ||
+            printf 'not a zip\n' >"$RUNNER_TEMP/attestation.zip"
+          .agent/bin/land verify "$RUNNER_TEMP/map" "$RUNNER_TEMP/attestation.zip" "$HEAD_SHA" "$RUNNER_TEMP/out"
+          echo "::${token}::"
+          conclusion=$(jq -r .conclusion "$RUNNER_TEMP/out/verdict.json")
+          summary=$(jq -r '(if .problems == [] then "The run proves the selection of the default branch'"'"'s land." else (.problems | map("- " + .) | join("\n")) end)
+            + "\n\nSelection: " + (.attestation.selection.full // "\(.attestation.selection.units | length) test(s)")' \
+            "$RUNNER_TEMP/out/verdict.json" | head -c 50000 | base64 | tr -d '\n')
+          echo "conclusion=$conclusion" >>"$GITHUB_OUTPUT"
+          echo "summary=$summary" >>"$GITHUB_OUTPUT"
+      - name: Keep the verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: land-verdict
+          path: ${{ runner.temp }}/out/verdict.json
+          if-no-files-found: warn
+          retention-days: 90
+  report:
+    needs: verify
+    if: >-
+      always() && vars.GUARDRAILS_LAND == 'gate' && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.path == '.github/workflows/checks-python.yml'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: write
+    steps:
+      - name: Report land-python on the PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ needs.verify.outputs.conclusion == 'success' && 'success' || 'failure' }}
+          SUMMARY: ${{ needs.verify.outputs.summary }}
+        run: |
+          text=$(printf '%s' "$SUMMARY" | base64 -d 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' || true)
+          [[ -n $text ]] || text="land-verify could not judge this run; see the land-verify workflow run."
+          gh api -X POST "repos/$GITHUB_REPOSITORY/check-runs" \
+            -f name=land-python -f head_sha="$HEAD_SHA" -f status=completed -f conclusion="$CONCLUSION" \
+            -f "output[title]=land: ${CONCLUSION}" -f "output[summary]=$text" >/dev/null
